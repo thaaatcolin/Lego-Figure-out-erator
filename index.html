@@ -59,6 +59,26 @@
     <section id="components_section" hidden>
       <h2>Components</h2>
     </section>
+    <section id="paint_section" hidden>
+      <h2>Paint the source</h2>
+      <fieldset class="segments" id="select_mode"><legend>A click selects</legend>
+        <label><input type="radio" name="select_mode" value="components" checked>Components</label>
+        <label><input type="radio" name="select_mode" value="faces">Faces</label>
+      </fieldset>
+      <label class="field" id="face_angle_field" hidden><span>A face ends at an edge sharper than <output id="face_angle_value"></output></span><input type="range" id="face_angle" min="1" max="60" step="1" value="25"></label>
+      <p class="hint" id="paint_status" role="status"></p>
+      <div id="paint_picker"></div>
+      <button type="button" id="use_source_colour">Use the source color</button>
+      <ul id="painted" aria-label="Chosen colors"></ul>
+      <div class="row"><button type="button" id="clear_paint">Remove all paint</button><button type="button" id="undo_paint">Undo</button></div>
+    </section>
+    <section id="bricks_section" hidden>
+      <h2>Paint the bricks</h2>
+      <p class="hint" id="brick_status" role="status"></p>
+      <div id="brick_picker"></div>
+      <button type="button" id="select_same_colour">Select all in this color</button>
+      <div class="row"><button type="button" id="clear_bricks">Clear selection</button><button type="button" id="undo_bricks">Undo</button></div>
+    </section>
     <section>
       <h2>Size and budget</h2>
       <fieldset class="segments"><legend>Set the size by</legend>
@@ -73,7 +93,7 @@
         <div class="dimension"><label for="max_depth" id="max_depth_label">Depth</label><input type="number" id="max_depth" min="0" step="any"><label class="lock"><input type="checkbox" id="lock_depth" aria-label="Lock the depth"><span></span></label></div>
         <div class="dimension"><label for="max_height" id="max_height_label">Height</label><input type="number" id="max_height" min="0" step="any"><label class="lock"><input type="checkbox" id="lock_height" aria-label="Lock the height"><span></span></label></div>
         <label class="check" id="proportions_field"><input type="checkbox" id="keep_proportions">Keep proportions</label>
-        <label class="field">Unit<select id="unit"><option value="mm">Millimetres</option><option value="in">Inches</option><option value="studs">Studs</option></select></label>
+        <label class="field">Unit<select id="unit"><option value="in" selected>Inches</option><option value="mm">Millimetres</option><option value="studs">Studs</option></select></label>
         <p class="hint">The largest build is 96 × 96 × 96 in (2,438 mm).</p>
       </div>
     </section>

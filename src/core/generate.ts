@@ -216,9 +216,23 @@ function make_image_shape(image: RasterImage, parameters: DesignParameters, vert
   };
 }
 
-function make_scene_shape(scene: SceneGeometry, parameters: DesignParameters, vertical_step: number): SourceShape {
+/** Give painted triangles the nearest colour that the palette and the piece style allow. */
+function allow_paint(scene: SceneGeometry, matcher: ColourMatcher): { scene: SceneGeometry; painted: number[]; notes: string[] } {
+  const chosen = [...new Set(scene.paint)].filter((colour) => colour >= 0);
+  if (chosen.length === 0) return { scene, painted: [], notes: [] };
+  const table = new Map(chosen.map((colour) => [colour, matcher.allowed.includes(colour) ? colour : matcher.match(...colours[colour].rgb)]));
+  const changes = [...table].filter(([colour, used]) => colour !== used).map(([colour, used]) => `${colours[colour].name} became ${colours[used].name}`);
+  return {
+    scene: { ...scene, paint: scene.paint!.map((colour) => table.get(colour) ?? colour) },
+    painted: [...new Set(table.values())],
+    notes: changes.length > 0 ? [`The palette or the piece style does not have every chosen color: ${changes.join(", ")}.`] : [],
+  };
+}
+
+function make_scene_shape(source: SceneGeometry, parameters: DesignParameters, vertical_step: number): SourceShape {
   const allowed = allowed_colours(parameters);
   const matcher = new ColourMatcher(allowed);
+  const { scene, painted, notes: paint_notes } = allow_paint(source, matcher);
   const bounds = scene_bounds(scene);
   const longest = Math.max(...bounds.size);
   if (!(longest > 0)) throw new Error("The model has no surface.");
@@ -231,10 +245,12 @@ function make_scene_shape(scene: SceneGeometry, parameters: DesignParameters, ve
       if (is_too_heavy) joint_notes.push("Moving joints work up to 24 inches. In a larger model, one pin cannot carry the parts, so this model is rigid.");
       const scales = extents_mm.map((extent, axis) => (bounds.size[axis] > 0 ? extent / bounds.size[axis] : 1)) as [number, number, number];
       const results = scenes.map((group_scene) => voxelize(group_scene, bounds, scales, parameters.piece_style, matcher, base_colour));
-      const notes = [...joint_notes];
+      const notes = [...joint_notes, ...paint_notes];
       if (results.some(({ watertight }) => !watertight)) notes.push("The mesh has holes in its surface. The app closed them, so small details can look thicker.");
       const grids = results.map(({ grid }) => grid);
-      const changes = recolour(grids, parameters);
+      const changes = recolour(grids, parameters, painted);
+      const lost = painted.filter((colour) => !changes.sources.includes(colour)).map((colour) => colours[colour].name);
+      if (lost.length > 0) notes.push(`The faces in ${lost.join(" and ")} are too small or hidden at this size, so that color is missing. A larger model shows it.`);
       if (definitions.length === 0) return prepare_grid(grids[0], parameters, vertical_step, false, notes, changes);
       const to_cells = (value: number, axis: number) => ((value - bounds.min[axis]) * scales[axis]) / (axis < 2 ? stud_pitch_mm : plate_height_mm) + results[0].offset[axis];
       const groups = scenes.map((group_scene, group) => {
@@ -278,11 +294,11 @@ interface ColourChanges {
 }
 
 /** Reduce the palette, then swap the colours that a person changed. */
-function recolour(grids: VoxelGrid[], parameters: DesignParameters): ColourChanges {
+function recolour(grids: VoxelGrid[], parameters: DesignParameters, painted: number[] = []): ColourChanges {
   if (parameters.colour_mode === "reduced") {
     const counts = new Map<number, number>();
     for (const { cells } of grids) for (const [colour, count] of count_colours(cells)) counts.set(colour, (counts.get(colour) ?? 0) + count);
-    const palette = choose_reduced_palette(counts, parameters.colour_count);
+    const palette = choose_reduced_palette(counts, parameters.colour_count, painted);
     for (const { cells } of grids) apply_palette(cells, palette);
   }
   const swaps = new Map(parameters.colour_swaps);

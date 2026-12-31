@@ -3,6 +3,8 @@ import { empty_cell, hidden_cell, plate_height_mm, stud_pitch_mm } from "./types
 import type { PieceStyle, SceneGeometry, VoxelGrid } from "./types";
 
 const samples_per_side = 3;
+/** A cell in a corner shows three faces. The colour that a person chose wins against the other two. */
+const paint_weight = 2.5;
 const solid_threshold = 0.5;
 /** A thin wall or rod keeps a cell when it fills at least this much of it. */
 const thin_threshold = 0.15;
@@ -388,7 +390,8 @@ function colour_cells(
     for_each_neighbour(index, nx, ny, nz, (neighbour) => (neighbours += filled[neighbour]));
     cells[index] = neighbours === 6 ? hidden_cell : base_colour;
   }
-  if (!scene.has_colour) return cells;
+  const { paint } = scene;
+  if (!scene.has_colour && !paint?.some((colour) => colour >= 0)) return cells;
 
   const votes = new Map<number, number>();
   const key_stride = 64;
@@ -403,14 +406,16 @@ function colour_cells(
     const vz = points[base + 8] - points[base + 2];
     const normal = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
     const length = Math.hypot(...normal) || 1;
-    const colour = matcher.match(...sample_colour(scene, triangle, weight_b, weight_c));
+    const painted = paint?.[triangle] ?? -1;
+    const colour = painted >= 0 ? painted : scene.has_colour ? matcher.match(...sample_colour(scene, triangle, weight_b, weight_c)) : base_colour;
+    const weight = painted >= 0 ? paint_weight : 1;
     for (const depth of [0.2, 0.6]) {
       const cell_x = clamp_cell(x - (normal[0] / length) * depth, nx);
       const cell_y = clamp_cell(y - (normal[1] / length) * depth, ny);
       const cell_z = clamp_cell(z - (normal[2] / length) * depth, nz);
       const index = cell_x + nx * (cell_y + ny * (cell_z - (cell_z % vertical_step)));
       const key = index * key_stride + colour;
-      votes.set(key, (votes.get(key) ?? 0) + 1);
+      votes.set(key, (votes.get(key) ?? 0) + weight);
     }
   });
   const best_votes = new Map<number, [number, number]>();

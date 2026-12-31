@@ -1,3 +1,5 @@
+![Figure-out-erato: a machine turns a smooth toy duck into a duck made of bricks](docs/images/banner.svg)
+
 # Figure-out-erato
 
 Figure-out-erato converts a picture or a 3D model into a brick model that a person can build.
@@ -38,6 +40,10 @@ The app runs fully in your browser. Your files stay on your computer.
 
 Nine examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunner, Coleman cooler, Greenmade 27G box and FL assembly.
 
+| Source | Brick model |
+|---|---|
+| ![The Source view with the duck example before generation](docs/images/source.png) | ![The duck as a brick model with 466 pieces](docs/images/brick-model.png) |
+
 ## Remove a component
 
 1. Open the **Source** view.
@@ -46,6 +52,8 @@ Nine examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunne
 
 A file without separate bodies is divided where its surfaces do not touch.
 
+![The house example with its chimney selected in the component list](docs/images/components.png)
+
 ## Show the build
 
 1. Open the **Build steps** view.
@@ -53,6 +61,10 @@ A file without separate bodies is divided where its surfaces do not touch.
 3. Move the slider to another step.
 4. Open the **Timelapse** view to play the assembly.
 5. Select **Save video** to write an MP4 or WebM file.
+
+| Build steps | Timelapse |
+|---|---|
+| ![Step 118 of 176 with its parts and the whole build](docs/images/build-steps.png) | ![The timelapse player near the end of the duck build](docs/images/timelapse.png) |
 
 ## Build envelope
 
@@ -66,11 +78,15 @@ The app needs ~1 to 4 minutes for it. It can use more than 1 GB of memory.
 3. Type another value to change the locked size.
 4. Clear **Keep proportions** to let the other dimensions follow the piece target.
 
+![The house with its width locked at 8.5 inches](docs/images/locked-dimension.png)
+
 ## Change the colors of a build
 
 1. Find **Colors in this build** in the Colors section.
 2. Select a color.
 3. Select its replacement. The parts list and the instructions follow.
+
+![The house with a blue roof in place of the red roof](docs/images/changed-color.png)
 
 ## Make a model move
 
@@ -79,6 +95,10 @@ The app needs ~1 to 4 minutes for it. It can use more than 1 GB of memory.
 3. Choose the joint type and its axis.
 4. Select the parts that move.
 5. Use the sliders beside the model to test the travel.
+
+The picture shows a windmill file with one hinge. This file is not one of the examples.
+
+![A brick windmill with a slider that turns its blades](docs/images/moving-parts.png)
 
 ## Outputs
 
@@ -91,6 +111,10 @@ The app needs ~1 to 4 minutes for it. It can use more than 1 GB of memory.
 | `parts-list.csv` | Open in a spreadsheet. |
 | `*-timelapse.mp4` or `.webm` | Video of the assembly. |
 | `*.ldr` | Open in BrickLink Studio or LeoCAD. |
+
+| Parts list | Instruction book |
+|---|---|
+| ![The Parts list view with part numbers, colors, quantities and estimated costs](docs/images/parts-list.png) | ![The cover and one page of the instruction book](docs/images/instructions.png) |
 
 Read `docs/architecture.md` before you change the engine.
 
@@ -108,6 +132,7 @@ The file `.github/workflows/pages.yml` controls this.
 - STEP reader: occt-import-js (LGPL-2.1 license).
 - Video writer: Mediabunny (MPL-2.0 license).
 - 3D view: three.js. PDF writer: jsPDF. Both use the MIT license.
+- Banner: original artwork. Its letters use the Rubik font (SIL Open Font License).
 
 Product names in the examples belong to their owners, who do not sponsor or endorse this app.
 

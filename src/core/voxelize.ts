@@ -1,15 +1,16 @@
 import { ColourMatcher } from "./colour_match";
+import { cast_lines, SurfaceField, triangle_normal } from "./surface_field";
+import type { GridSize } from "./surface_field";
 import { empty_cell, hidden_cell, plate_height_mm, stud_pitch_mm } from "./types";
 import type { PieceStyle, SceneGeometry, VoxelGrid } from "./types";
 
-const samples_per_side = 3;
 /** A cell in a corner shows three faces. The colour that a person chose wins against the other two. */
 const paint_weight = 2.5;
 const solid_threshold = 0.5;
 /** A thin wall or rod keeps a cell when it fills at least this much of it. */
 const thin_threshold = 0.15;
-/** When more columns than this fraction are open, the mesh is not watertight. */
-const open_column_limit = 0.03;
+/** The neighbours decide about a cell when its coverage is this close to the threshold. */
+const close_call = 0.12;
 /** Enough for the whole build envelope, with its margins. */
 export const max_cells = 74_000_000;
 
@@ -32,7 +33,6 @@ export function scene_bounds(scene: SceneGeometry): Bounds {
 
 export interface VoxelizeResult {
   grid: VoxelGrid;
-  watertight: boolean;
   /** Position of the source minimum corner in cells. */
   offset: number[];
 }
@@ -69,153 +69,27 @@ export function voxelize(
   }
 
   const size = { nx, ny, nz };
-  const by_columns = coverage_from_columns(points, size);
-  const watertight = by_columns.open_fraction <= open_column_limit;
-  const coverage = watertight ? by_columns.coverage : coverage_from_surface(points, size);
+  const field = new SurfaceField(points, size);
+  const coverage = field.coverage();
   if (vertical_step === 3) average_brick_bands(coverage, size);
-  const filled = threshold_cells(coverage, size, vertical_step);
-  add_thin_walls(points, filled, size, vertical_step);
+  const flat_coverage = flatten_relief(coverage, size);
+  const filled = threshold_cells(flat_coverage, size, vertical_step);
+  settle_close_calls(flat_coverage, filled, size, vertical_step);
+  add_thin_walls(points, filled, field, size, vertical_step);
   if (vertical_step === 1) thicken_sheets(filled, size);
-  const cells = colour_cells(scene, points, filled, size, matcher, base_colour, vertical_step);
+  fill_narrow_undersides(filled, size);
+  const cells = colour_cells(scene, points, filled, field, size, matcher, base_colour, vertical_step);
   // Plain loops, because the mapping form of `from` makes a list of all cells first.
   const rounded = new Uint8Array(coverage.length);
   for (let index = 0; index < rounded.length; index++) rounded[index] = Math.round(Math.min(1, coverage[index]) * 255);
   return {
     grid: { nx, ny, nz, cells, coverage: rounded },
-    watertight,
     offset: [offset[0], offset[1], offset[2]],
   };
 }
 
-interface GridSize {
-  nx: number;
-  ny: number;
-  nz: number;
-}
-
-/** Shoot vertical rays through each cell column. Add up the length inside the solid. */
-function coverage_from_columns(points: Float32Array, { nx, ny, nz }: GridSize) {
-  const columns_x = nx * samples_per_side;
-  const columns_y = ny * samples_per_side;
-  // The odd offset keeps rays away from triangle edges that sit on round coordinates.
-  const jitter_x = 0.0137;
-  const jitter_y = 0.0091;
-  const first = new Int32Array(columns_x * columns_y).fill(-1);
-  const next: number[] = [];
-  const heights: number[] = [];
-  const signs: number[] = [];
-
-  for (let index = 0; index < points.length; index += 9) {
-    const ax = points[index] * samples_per_side - 0.5 - jitter_x;
-    const ay = points[index + 1] * samples_per_side - 0.5 - jitter_y;
-    const bx = points[index + 3] * samples_per_side - 0.5 - jitter_x;
-    const by = points[index + 4] * samples_per_side - 0.5 - jitter_y;
-    const cx = points[index + 6] * samples_per_side - 0.5 - jitter_x;
-    const cy = points[index + 7] * samples_per_side - 0.5 - jitter_y;
-    const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
-    if (Math.abs(area) < 1e-12) continue;
-    const start_x = Math.max(0, Math.ceil(Math.min(ax, bx, cx)));
-    const end_x = Math.min(columns_x - 1, Math.floor(Math.max(ax, bx, cx)));
-    const start_y = Math.max(0, Math.ceil(Math.min(ay, by, cy)));
-    const end_y = Math.min(columns_y - 1, Math.floor(Math.max(ay, by, cy)));
-    for (let y = start_y; y <= end_y; y++) {
-      for (let x = start_x; x <= end_x; x++) {
-        const weight_b = ((x - ax) * (cy - ay) - (cx - ax) * (y - ay)) / area;
-        const weight_c = ((bx - ax) * (y - ay) - (x - ax) * (by - ay)) / area;
-        const weight_a = 1 - weight_b - weight_c;
-        if (weight_a < 0 || weight_b < 0 || weight_c < 0) continue;
-        const column = x + columns_x * y;
-        next.push(first[column]);
-        first[column] = heights.length;
-        heights.push(weight_a * points[index + 2] + weight_b * points[index + 5] + weight_c * points[index + 8]);
-        signs.push(area > 0 ? 1 : -1);
-      }
-    }
-  }
-
-  const coverage = new Float32Array(nx * ny * nz);
-  const share = 1 / (samples_per_side * samples_per_side);
-  let used_columns = 0;
-  let open_columns = 0;
-  for (let y = 0; y < columns_y; y++) {
-    for (let x = 0; x < columns_x; x++) {
-      const crossings: number[] = [];
-      for (let entry = first[x + columns_x * y]; entry >= 0; entry = next[entry]) crossings.push(entry);
-      if (crossings.length === 0) continue;
-      used_columns++;
-      crossings.sort((left, right) => heights[left] - heights[right]);
-      const cell_base = Math.floor(x / samples_per_side) + nx * Math.floor(y / samples_per_side);
-      let winding = 0;
-      for (let order = 0; order < crossings.length; order++) {
-        winding += signs[crossings[order]];
-        if (winding === 0 || order + 1 === crossings.length) continue;
-        const from = Math.max(0, heights[crossings[order]]);
-        const to = Math.min(nz, heights[crossings[order + 1]]);
-        for (let z = Math.floor(from); z < to; z++) {
-          coverage[cell_base + nx * ny * z] += share * (Math.min(to, z + 1) - Math.max(from, z));
-        }
-      }
-      if (winding !== 0) open_columns++;
-    }
-  }
-  return { coverage, open_fraction: used_columns === 0 ? 1 : open_columns / used_columns };
-}
-
-type SampleVisitor = (x: number, y: number, z: number, triangle: number, weight_b: number, weight_c: number) => void;
-
-/** Visit points spread over every triangle, at most `spacing` cells apart. */
-function sample_surface(points: Float32Array, spacing: number, visit: SampleVisitor): void {
-  for (let index = 0; index < points.length; index += 9) {
-    const edge = (from: number, to: number) =>
-      Math.hypot(points[index + to] - points[index + from], points[index + to + 1] - points[index + from + 1], points[index + to + 2] - points[index + from + 2]);
-    const divisions = Math.min(2000, Math.max(1, Math.ceil(Math.max(edge(0, 3), edge(3, 6), edge(6, 0)) / spacing)));
-    for (let row = 0; row < divisions; row++) {
-      for (let column = 0; column < divisions - row; column++) {
-        const weight_b = (row + 1 / 3) / divisions;
-        const weight_c = (column + 1 / 3) / divisions;
-        const weight_a = 1 - weight_b - weight_c;
-        visit(
-          weight_a * points[index] + weight_b * points[index + 3] + weight_c * points[index + 6],
-          weight_a * points[index + 1] + weight_b * points[index + 4] + weight_c * points[index + 7],
-          weight_a * points[index + 2] + weight_b * points[index + 5] + weight_c * points[index + 8],
-          index / 9,
-          weight_b,
-          weight_c,
-        );
-      }
-    }
-  }
-}
-
 function clamp_cell(value: number, count: number): number {
   return Math.min(count - 1, Math.max(0, Math.floor(value)));
-}
-
-/** For open meshes: mark the cells on the surface, then fill everything that the outside cannot reach. */
-function coverage_from_surface(points: Float32Array, { nx, ny, nz }: GridSize): Float32Array {
-  const shell = new Uint8Array(nx * ny * nz);
-  sample_surface(points, 0.4, (x, y, z) => {
-    shell[clamp_cell(x, nx) + nx * (clamp_cell(y, ny) + ny * clamp_cell(z, nz))] = 1;
-  });
-  const outside = new Uint8Array(shell.length);
-  const stack: number[] = [];
-  const reach = (index: number) => {
-    if (!shell[index] && !outside[index]) {
-      outside[index] = 1;
-      stack.push(index);
-    }
-  };
-  for (let z = 0; z < nz; z++)
-    for (let y = 0; y < ny; y++)
-      for (let x = 0; x < nx; x++)
-        if (x === 0 || y === 0 || z === 0 || x === nx - 1 || y === ny - 1 || z === nz - 1) reach(x + nx * (y + ny * z));
-  while (stack.length > 0) {
-    const index = stack.pop()!;
-    for_each_neighbour(index, nx, ny, nz, reach);
-  }
-  const coverage = new Float32Array(outside.length);
-  for (let index = 0; index < coverage.length; index++) coverage[index] = 1 - outside[index];
-  return coverage;
 }
 
 /** Visit the six face neighbours that are inside the grid. */
@@ -267,50 +141,163 @@ function threshold_cells(coverage: Float32Array, { nx, ny, nz }: GridSize, verti
   return filled;
 }
 
-/** Hidden surface that a cell needs before it counts as a wall. A full wall shows two sides of 1 x 1 cell. */
-const area_for_thin_wall = 0.9;
+/**
+ * Straight walls often have panels and ribs that are less than half a stud deep. Bricks cannot show this relief.
+ * The threshold would turn it into ledges at different heights, so give the whole wall its mean coverage.
+ */
+function flatten_relief(coverage: Float32Array, { nx, ny, nz }: GridSize): Float32Array {
+  const result = coverage.slice();
+  const same_level = 0.06;
+  const deepest_relief = 0.45;
+  const shortest_level = 3;
+  const widest_edge = 2;
+  const flatten_row = (start: number, step: number, count: number) => {
+    /** Parts of the row with one coverage. A gentle curve has no sudden change between its parts, so it stays. */
+    const levels: { from: number; to: number; mean: number }[] = [];
+    for (let from = 0; from < count; ) {
+      let [low, high, sum] = [Infinity, -Infinity, 0];
+      let to = from;
+      for (; to < count; to++) {
+        const value = result[start + to * step];
+        if (value < 0.02 || value > 0.98 || Math.max(high, value) - Math.min(low, value) > same_level) break;
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+        sum += value;
+      }
+      if (to - from >= shortest_level) levels.push({ from, to, mean: sum / (to - from) });
+      from = Math.max(to, from + 1);
+    }
+    for (let first = 0; first < levels.length; ) {
+      let last = first;
+      let [low, high] = [levels[first].mean, levels[first].mean];
+      for (; last + 1 < levels.length; last++) {
+        const next = levels[last + 1];
+        if (next.from - levels[last].to > widest_edge || Math.abs(next.mean - levels[last].mean) < 2 * same_level) break;
+        if (Math.max(high, next.mean) - Math.min(low, next.mean) > deepest_relief) break;
+        low = Math.min(low, next.mean);
+        high = Math.max(high, next.mean);
+      }
+      if (last > first) {
+        const [from, to] = [levels[first].from, levels[last].to];
+        let sum = 0;
+        for (let at = from; at < to; at++) sum += result[start + at * step];
+        for (let at = from; at < to; at++) result[start + at * step] = sum / (to - from);
+      }
+      first = last + 1;
+    }
+  };
+  for (let z = 0; z < nz; z++) {
+    for (let y = 0; y < ny; y++) flatten_row(nx * (y + ny * z), 1, nx);
+    for (let x = 0; x < nx; x++) flatten_row(x + nx * ny * z, nx, ny);
+  }
+  return result;
+}
+
+/** Follow the neighbours where the coverage is close to the threshold, so that flat walls do not get single loose cells. */
+function settle_close_calls(coverage: Float32Array, filled: Uint8Array, { nx, ny, nz }: GridSize, vertical_step: number): void {
+  const layer = nx * ny * vertical_step;
+  for (let round = 0; round < 3; round++) {
+    const changes: number[] = [];
+    for (let z = 0; z < nz; z += vertical_step) {
+      for (let y = 0; y < ny; y++) {
+        for (let x = 0; x < nx; x++) {
+          const index = x + nx * (y + ny * z);
+          if (Math.abs(coverage[index] - solid_threshold) > close_call) continue;
+          const count =
+            (x > 0 ? filled[index - 1] : 0) + (x < nx - 1 ? filled[index + 1] : 0) + (y > 0 ? filled[index - nx] : 0) + (y < ny - 1 ? filled[index + nx] : 0) +
+            (z > 0 ? filled[index - layer] : 1) + (z + vertical_step < nz ? filled[index + layer] : 0);
+          if (filled[index] ? count <= 2 : count >= 4) changes.push(index);
+        }
+      }
+    }
+    if (changes.length === 0) return;
+    for (const index of changes) for (let plate = 0; plate < vertical_step; plate++) filled[index + plate * nx * ny] ^= 1;
+  }
+}
 
 /**
  * Fill cells for walls that are too thin for the coverage threshold, such as sheet metal.
- * A surface point counts as shown when its cell is filled.
- * It also counts when the nearest cell across the wall is filled.
- * Cells along the wall do not count, because they would leave gaps in the wall.
+ * A line through each cell centre finds the walls that it crosses. Each wall without a filled cell gets one.
  */
-function add_thin_walls(points: Float32Array, filled: Uint8Array, { nx, ny, nz }: GridSize, vertical_step: number): void {
+function add_thin_walls(points: Float32Array, filled: Uint8Array, field: SurfaceField, { nx, ny, nz }: GridSize, vertical_step: number): void {
+  const counts = [nx, ny, nz / vertical_step];
+  const strides = [1, nx, nx * ny * vertical_step];
+  const block_points = vertical_step === 1 ? points : points.map((value, index) => (index % 3 === 2 ? value / vertical_step : value));
+  const fill_block = (block: number) => {
+    for (let plate = 0; plate < vertical_step; plate++) filled[block + plate * nx * ny] = 1;
+  };
+  for (let across = 0; across < 3; across++) {
+    const [first, second] = [(across + 1) % 3, (across + 2) % 3];
+    const hits = new Map<number, number[]>();
+    const is_across = new Uint8Array(block_points.length / 9);
+    for (let triangle = 0; triangle < is_across.length; triangle++) is_across[triangle] = Math.abs(triangle_normal(block_points, triangle)[across]) >= 0.55 ? 1 : 0;
+    cast_lines(block_points, across, [counts[first], counts[second]], [1, 1], (line, depth, triangle) => {
+      if (!is_across[triangle]) return;
+      const list = hits.get(line);
+      if (list) list.push(depth);
+      else hits.set(line, [depth]);
+    });
+    const place = [0, 0, 0];
+    const is_open = (line: number, depth: number) => {
+      place[first] = (line % counts[first]) + 0.5;
+      place[second] = Math.floor(line / counts[first]) + 0.5;
+      place[across] = depth;
+      return field.is_outside(place[0], place[1], place[2] * vertical_step);
+    };
+    for (const [line, depths] of hits) {
+      depths.sort((left, right) => left - right);
+      const base = (line % counts[first]) * strides[first] + Math.floor(line / counts[first]) * strides[second];
+      for (let start = 0, end = 0; start < depths.length; start = end + 1) {
+        for (end = start; end + 1 < depths.length && depths[end + 1] - depths[end] < 1 && !is_open(line, (depths[end] + depths[end + 1]) / 2); end++);
+        const [low, high] = [depths[start], depths[end]];
+        let is_shown = high - low > 1.5;
+        for (let cell = clamp_cell(low - 0.5, counts[across]); cell <= clamp_cell(high + 0.5, counts[across]) && !is_shown; cell++) is_shown = filled[base + cell * strides[across]] === 1;
+        if (!is_shown) fill_block(base + clamp_cell((low + high) / 2, counts[across]) * strides[across]);
+      }
+    }
+  }
+  // A leaning wall moves sideways between two layers. Overlap the layers there, so that studs can join them.
+  const layer = strides[2];
+  for (let block = 0; block < filled.length; block++) {
+    if (!filled[block] || Math.floor(block / (nx * ny)) % vertical_step > 0) continue;
+    const x = block % nx;
+    const y = Math.floor(block / nx) % ny;
+    for (const next of [block - layer, block + layer]) {
+      if (next < 0 || next >= filled.length || filled[next]) continue;
+      const is_corner = (side: number) => filled[next + side] === 1 && filled[block + side] === 0;
+      if ((x > 0 && is_corner(-1)) || (x < nx - 1 && is_corner(1)) || (y > 0 && is_corner(-nx)) || (y < ny - 1 && is_corner(nx))) fill_block(next);
+    }
+  }
+}
+
+/**
+ * A lid often has a folded edge with a narrow channel below it. The thin sides of the channel cannot hold the edge.
+ * Fill channels that have a roof, are open at the bottom, and are narrow and low. Gaps that reach the table stay.
+ */
+function fill_narrow_undersides(filled: Uint8Array, { nx, ny, nz }: GridSize): void {
   const layer = nx * ny;
-  const blocks = nz / vertical_step;
-  const { axes: across, areas } = triangle_walls(points, vertical_step);
-  const is_filled = (x: number, y: number, block: number) =>
-    x >= 0 && y >= 0 && block >= 0 && x < nx && y < ny && block < blocks && filled[x + nx * y + layer * vertical_step * block] === 1;
-  const side = (value: number, cell: number) => (value - cell < 0.5 ? -1 : 1);
-  const is_shown = (x: number, y: number, z: number, axes: number) => {
-    const height = z / vertical_step;
-    const [cell_x, cell_y, block] = [clamp_cell(x, nx), clamp_cell(y, ny), clamp_cell(height, blocks)];
-    for (const step_x of axes & 1 ? [0, side(x, cell_x)] : [0])
-      for (const step_y of axes & 2 ? [0, side(y, cell_y)] : [0])
-        for (const step_z of axes & 4 ? [0, side(height, block)] : [0]) if (is_filled(cell_x + step_x, cell_y + step_y, block + step_z)) return true;
+  const widest = 3;
+  const deepest = 12;
+  const is_narrow = (cell: number): boolean => {
+    const x = cell % nx;
+    const y = Math.floor(cell / nx) % ny;
+    for (const [position, count, step] of [[x, nx, 1], [y, ny, nx]]) {
+      let [low, high] = [position - 1, position + 1];
+      while (low >= 0 && position - low <= widest && !filled[cell + (low - position) * step]) low--;
+      while (high < count && high - position <= widest && !filled[cell + (high - position) * step]) high++;
+      if (low >= 0 && high < count && high - low - 1 <= widest) return true;
+    }
     return false;
   };
-  const hidden = new Map<number, number[]>();
-  // Long and narrow triangles get dense samples, so each sample carries its share of the area.
-  const sample_counts = new Uint32Array(areas.length);
-  sample_surface(points, 0.45, (_x, _y, _z, triangle) => sample_counts[triangle]++);
-  sample_surface(points, 0.45, (x, y, z, triangle) => {
-    if (is_shown(x, y, z, across[triangle])) return;
-    const cell = clamp_cell(x, nx) + nx * clamp_cell(y, ny) + layer * vertical_step * clamp_cell(z / vertical_step, blocks);
-    const list = hidden.get(cell);
-    const area = areas[triangle] / sample_counts[triangle];
-    if (list) list.push(x, y, z, across[triangle], area);
-    else hidden.set(cell, [x, y, z, across[triangle], area]);
-  });
-  // The fullest cells come first, so that a wall between two cells does not become twice as thick.
-  const candidates = [...hidden].map(([cell, list]) => ({ cell, list, area: list.reduce((sum, value, index) => (index % 5 === 4 ? sum + value : sum), 0) }));
-  for (const { cell, list } of candidates.sort((first, second) => second.area - first.area || first.cell - second.cell)) {
-    let area = 0;
-    for (let index = 0; index < list.length; index += 5) if (!is_shown(list[index], list[index + 1], list[index + 2], list[index + 3])) area += list[index + 4];
-    if (area < area_for_thin_wall) continue;
-    for (let plate = 0; plate < vertical_step; plate++) filled[cell + plate * layer] = 1;
+  const extra: number[] = [];
+  for (let cell = 2 * layer; cell < layer * nz; cell++) {
+    if (!filled[cell] || filled[cell - layer]) continue;
+    let bottom = cell - layer;
+    while (bottom >= 0 && cell - bottom <= (deepest + 1) * layer && !filled[bottom] && is_narrow(bottom)) bottom -= layer;
+    if (bottom < 0 || filled[bottom] || cell - bottom > (deepest + 1) * layer) continue;
+    for (let gap = cell - layer; gap > bottom; gap -= layer) extra.push(gap);
   }
+  for (const cell of extra) filled[cell] = 1;
 }
 
 /**
@@ -332,23 +319,6 @@ function thicken_sheets(filled: Uint8Array, { nx, ny, nz }: GridSize): void {
     }
   }
   for (const cell of extra) filled[cell] = 1;
-}
-
-/** Area of each triangle in cells, and a bit mask of the axes that go through it: 1 = x, 2 = y, 4 = z. */
-function triangle_walls(points: Float32Array, vertical_step: number): { axes: Uint8Array; areas: Float32Array } {
-  const axes = new Uint8Array(points.length / 9);
-  const areas = new Float32Array(axes.length);
-  for (let index = 0; index < points.length; index += 9) {
-    const edge = (corner: number, axis: number) => (points[index + corner * 3 + axis] - points[index + axis]) / (axis === 2 ? vertical_step : 1);
-    const normal = [0, 1, 2].map((axis) => {
-      const [next, last] = [(axis + 1) % 3, (axis + 2) % 3];
-      return Math.abs(edge(1, next) * edge(2, last) - edge(1, last) * edge(2, next));
-    });
-    areas[index / 9] = Math.hypot(...normal) / 2;
-    const limit = Math.hypot(...normal) * 0.4;
-    axes[index / 9] = normal.reduce((mask, value, axis) => (value >= limit ? mask | (1 << axis) : mask), 0);
-  }
-  return { axes, areas };
 }
 
 function sample_colour(scene: SceneGeometry, triangle: number, weight_b: number, weight_c: number): [number, number, number] {
@@ -375,6 +345,7 @@ function colour_cells(
   scene: SceneGeometry,
   points: Float32Array,
   filled: Uint8Array,
+  field: SurfaceField,
   { nx, ny, nz }: GridSize,
   matcher: ColourMatcher,
   base_colour: number,
@@ -395,29 +366,75 @@ function colour_cells(
 
   const votes = new Map<number, number>();
   const key_stride = 64;
-  sample_surface(points, 0.45, (x, y, z, triangle, weight_b, weight_c) => {
-    const base = triangle * 9;
-    // Move the sample a little into the solid, so that it votes for a filled cell.
-    const ux = points[base + 3] - points[base];
-    const uy = points[base + 4] - points[base + 1];
-    const uz = points[base + 5] - points[base + 2];
-    const vx = points[base + 6] - points[base];
-    const vy = points[base + 7] - points[base + 1];
-    const vz = points[base + 8] - points[base + 2];
-    const normal = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-    const length = Math.hypot(...normal) || 1;
+  const flat_colours = new Int16Array(points.length / 9).fill(-1);
+  const colour_at = (triangle: number, weight_b: number, weight_c: number): number => {
     const painted = paint?.[triangle] ?? -1;
-    const colour = painted >= 0 ? painted : scene.has_colour ? matcher.match(...sample_colour(scene, triangle, weight_b, weight_c)) : base_colour;
-    const weight = painted >= 0 ? paint_weight : 1;
-    for (const depth of [0.2, 0.6]) {
-      const cell_x = clamp_cell(x - (normal[0] / length) * depth, nx);
-      const cell_y = clamp_cell(y - (normal[1] / length) * depth, ny);
-      const cell_z = clamp_cell(z - (normal[2] / length) * depth, nz);
-      const index = cell_x + nx * (cell_y + ny * (cell_z - (cell_z % vertical_step)));
-      const key = index * key_stride + colour;
-      votes.set(key, (votes.get(key) ?? 0) + weight);
+    if (painted >= 0) return painted;
+    if (!scene.has_colour) return base_colour;
+    if (scene.texture_indices[triangle] >= 0) return matcher.match(...sample_colour(scene, triangle, weight_b, weight_c));
+    if (flat_colours[triangle] < 0) flat_colours[triangle] = matcher.match(...sample_colour(scene, triangle, 1 / 3, 1 / 3));
+    return flat_colours[triangle];
+  };
+  const counts = [nx, ny, nz];
+  const lines_per_cell = [field.per_stud, field.per_stud, 1];
+  const strides = [1, nx, nx * ny];
+  /** Distance that a surface can be from its cell, about one stud. */
+  const reach = [1.3, 1.3, 3];
+  /** A surface that looks into a narrow gap counts less than one that a person sees from far away. */
+  const deep_view = [4, 4, 10];
+  const hidden_view = 0.1;
+  /** People seldom look at the bottom, so its colour must not win against the top or the sides. */
+  const bottom_view = 0.2;
+  for (let across = 0; across < 3; across++) {
+    const [first, second] = [(across + 1) % 3, (across + 2) % 3];
+    const per_cell: [number, number] = [lines_per_cell[first], lines_per_cell[second]];
+    const line_count = counts[first] * per_cell[0];
+    const starts = new Int32Array(line_count * counts[second] * per_cell[1]).fill(-1);
+    const [next, depths, line_colours, weights]: number[][] = [[], [], [], []];
+    cast_lines(points, across, [counts[first], counts[second]], per_cell, (line, depth, triangle, weight_b, weight_c) => {
+      next.push(starts[line]);
+      starts[line] = depths.length;
+      depths.push(depth);
+      line_colours.push(colour_at(triangle, weight_b, weight_c));
+      weights.push((paint?.[triangle] ?? -1) >= 0 ? paint_weight : 1);
+    });
+    const place = [0, 0, 0];
+    const voxel = 1 / lines_per_cell[across];
+    for (let line = 0; line < starts.length; line++) {
+      if (starts[line] < 0) continue;
+      const order: number[] = [];
+      for (let hit = starts[line]; hit >= 0; hit = next[hit]) order.push(hit);
+      order.sort((left, right) => depths[left] - depths[right]);
+      const [u, v] = [line % line_count, Math.floor(line / line_count)];
+      place[first] = (u + 0.5) / per_cell[0];
+      place[second] = (v + 0.5) / per_cell[1];
+      const base = Math.floor(place[first]) * strides[first] + Math.floor(place[second]) * strides[second];
+      for (let at = 0; at < order.length; at++) {
+        const depth = depths[order[at]];
+        // Look at the surface from both ends of the line. Material below another layer must not show through it.
+        for (const side of [-1, 1]) {
+          const other = order[at + side];
+          const gap = other === undefined ? Infinity : Math.abs(depths[other] - depth);
+          let is_visible = across === 2 && side === -1 && depth < 0.05;
+          for (let step = 0.25; step <= 2 && step * voxel < gap && !is_visible; step += 0.25) {
+            place[across] = depth + side * step * voxel;
+            is_visible = field.is_outside(place[0], place[1], place[2]);
+          }
+          if (!is_visible) continue;
+          // The first filled cell behind the surface shows this colour.
+          const start = Math.floor(depth - side * 1e-4);
+          for (let cell = start; Math.abs(cell - start) <= reach[across]; cell -= side) {
+            if (cell < 0 || cell >= counts[across]) continue;
+            const index = base + cell * strides[across];
+            if (!filled[index]) continue;
+            const key = (index - (Math.floor(index / strides[2]) % vertical_step) * strides[2]) * key_stride + line_colours[order[at]];
+            votes.set(key, (votes.get(key) ?? 0) + weights[order[at]] * (gap <= deep_view[across] ? hidden_view : across === 2 && side === -1 ? bottom_view : 1));
+            break;
+          }
+        }
+      }
     }
-  });
+  }
   const best_votes = new Map<number, [number, number]>();
   for (const [key, count] of votes) {
     const index = Math.floor(key / key_stride);

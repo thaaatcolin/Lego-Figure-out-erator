@@ -400,6 +400,23 @@ function rebuild_area(layout: Layout, [x, y, z]: Contact, groups: PieceGroups, r
 
 /** Lay one extra piece over or under two neighbours to join them. Returns the id of the new piece. */
 function add_support(layout: Layout, contacts: Contact[], groups: PieceGroups): number | undefined {
+  return try_support(layout, contacts, groups, true) ?? try_support(layout, contacts, groups, false);
+}
+
+/** The most common colour around a new piece, so that it does not stand out. */
+function surrounding_colour(layout: Layout, [x, y, z]: Contact, height: number): number | undefined {
+  const counts = new Map<number, number>();
+  for (let level = z - 1; level <= z + height; level++)
+    for (let row = y - 2; row <= y + 2; row++)
+      for (let column = x - 2; column <= x + 2; column++) {
+        if (!layout.is_filled(column, row, level) || !layout.is_in_view(column, row, level)) continue;
+        const { colour } = layout.pieces[layout.owner_at(column, row, level)] ?? {};
+        if (colour !== undefined) counts.set(colour, (counts.get(colour) ?? 0) + 1);
+      }
+  return [...counts].sort((first, second) => second[1] - first[1])[0]?.[0];
+}
+
+function try_support(layout: Layout, contacts: Contact[], groups: PieceGroups, only_hidden: boolean): number | undefined {
   const is_brick_style = layout.options.style === "bricks";
   const height = is_brick_style ? 3 : 1;
   const part = find_part(is_brick_style ? "brick" : "plate", 2, 1);
@@ -422,8 +439,11 @@ function add_support(layout: Layout, contacts: Contact[], groups: PieceGroups): 
             if (layout.is_filled(cell_x, cell_y, plate) || layout.is_reserved(cell_x, cell_y, plate) || layout.owner_at(cell_x, cell_y, plate) >= 0) is_free = false;
           }
         }
-        const colour = is_available(part, piece.colour) ? piece.colour : layout.options.filler_colour;
         if (!is_free) continue;
+        const is_seen = layout.is_in_view(x, y, base) || layout.is_in_view(other_x, other_y, base);
+        if (only_hidden && is_seen) continue;
+        const wanted = surrounding_colour(layout, [x, y, base], height) ?? piece.colour;
+        const colour = [wanted, piece.colour].find((choice) => is_available(part, choice)) ?? layout.options.filler_colour;
         for (let plate = base; plate < base + height; plate++) {
           layout.cells[layout.index_of(x, y, plate)] = colour;
           layout.cells[layout.index_of(other_x, other_y, plate)] = colour;

@@ -38,7 +38,7 @@ The app runs fully in your browser. Your files stay on your computer.
 4. Select **Generate the model**.
 5. After a later change, select **Generate again**.
 
-Nine examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunner, Coleman cooler, Greenmade 27G box and FL assembly.
+Eight examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunner, Coleman cooler and Greenmade 27G box.
 
 | Source | Brick model |
 |---|---|
@@ -51,6 +51,7 @@ Nine examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunne
 3. Select **Remove**. Select **Restore** to bring a component back.
 
 A file without separate bodies is divided where its surfaces do not touch.
+A body with several appearances is divided by appearance, for example into glass, steel and trim.
 
 ![The house example with its chimney selected in the component list](docs/images/components.png)
 

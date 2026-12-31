@@ -9,6 +9,9 @@ export const facing_steps: [number, number][] = [[1, 0], [0, 1], [-1, 0], [0, -1
 const free = -1;
 const band_plates = 3;
 
+/** Direction of the view, and the free distance in cells that it needs. */
+const view_directions = [[1, 0, 0, 4], [-1, 0, 0, 4], [0, 1, 0, 4], [0, -1, 0, 4], [0, 0, 1, 10]];
+
 export interface LayoutOptions {
   style: PieceStyle;
   use_slopes: boolean;
@@ -36,7 +39,7 @@ interface FillRules {
   group_of?: (id: number) => number | undefined;
   /** Use three plates where a brick could go. */
   plates_only?: boolean;
-  /** Let one piece cover cells of different colours. */
+  /** Let one piece cover cells of different colours. The cells in plain view keep their colour. */
   ignore_colour?: boolean;
 }
 
@@ -206,6 +209,14 @@ export class Layout {
     return added;
   }
 
+  /** True when a person sees this cell from a distance, and not only through a narrow gap. */
+  is_in_view(x: number, y: number, z: number): boolean {
+    return view_directions.some(([step_x, step_y, step_z, distance]) => {
+      for (let step = 1; step <= distance; step++) if (this.is_filled(x + step * step_x, y + step * step_y, z + step * step_z)) return false;
+      return true;
+    });
+  }
+
   private can_tile(x: number, y: number, z: number): boolean {
     return z > 0 && !this.is_filled(x, y, z + 1) && this.is_filled(x, y, z - 1);
   }
@@ -213,13 +224,27 @@ export class Layout {
   /** Colour of a brick in this cell, or empty_cell when a brick does not fit. */
   private brick_colour(x: number, y: number, base: number, rules: FillRules): number {
     let colour = hidden_cell;
+    let is_fixed = false;
     for (let z = base; z < base + band_plates; z++) {
       const index = this.index_of(x, y, z);
       if (index < 0 || this.cells[index] === empty_cell || this.owner[index] !== free) return empty_cell;
       const cell = this.cells[index];
       if (cell === hidden_cell) continue;
-      if (colour !== hidden_cell && colour !== cell && !rules.ignore_colour && this.options.style !== "bricks") return empty_cell;
+      if (this.options.style === "bricks") {
+        colour = cell;
+        continue;
+      }
+      if (colour === cell) continue;
+      if (colour === hidden_cell) {
+        colour = cell;
+        is_fixed = rules.ignore_colour === true && this.is_in_view(x, y, z);
+        continue;
+      }
+      if (!rules.ignore_colour) return empty_cell;
+      if (!this.is_in_view(x, y, z)) continue;
+      if (is_fixed) return empty_cell;
       colour = cell;
+      is_fixed = true;
     }
     return colour;
   }
@@ -248,7 +273,7 @@ export class Layout {
           const corner_x = flip_x ? x - shape.size_x + 1 : x;
           const corner_y = flip_y ? y - shape.size_y + 1 : y;
           if (corner_x < 0 || corner_y < 0 || corner_x + shape.size_x > width || corner_y + shape.size_y > depth) continue;
-          const colour = this.rectangle_colour(mask, width, corner_x, corner_y, shape, rules);
+          const colour = this.rectangle_colour(mask, width, corner_x, corner_y, shape, rules, [left, bottom, z], height);
           if (colour === undefined) continue;
           const score =
             this.score(shape, left + corner_x, bottom + corner_y, z, height, rules) -
@@ -274,17 +299,28 @@ export class Layout {
     }
   }
 
-  private rectangle_colour(mask: Int16Array, width: number, x: number, y: number, shape: Shape, rules: FillRules): number | undefined {
+  private rectangle_colour(mask: Int16Array, width: number, x: number, y: number, shape: Shape, rules: FillRules, origin: [number, number, number], height: number): number | undefined {
     let colour = hidden_cell;
+    /** Colour of the cells in plain view. No other colour can cover them. */
+    let fixed = hidden_cell;
     for (let row = y; row < y + shape.size_y; row++) {
       for (let column = x; column < x + shape.size_x; column++) {
         const cell = mask[column + width * row];
         if (cell === empty_cell) return undefined;
-        if (cell === hidden_cell || cell === colour) continue;
-        if (colour !== hidden_cell && !rules.ignore_colour) return undefined;
+        if (cell === hidden_cell) continue;
+        if (!rules.ignore_colour) {
+          if (colour !== hidden_cell && colour !== cell) return undefined;
+          colour = cell;
+          continue;
+        }
+        let in_view = false;
+        if (cell !== fixed) for (let plate = 0; plate < height && !in_view; plate++) in_view = this.is_in_view(origin[0] + column, origin[1] + row, origin[2] + plate);
+        if (in_view && fixed !== hidden_cell) return undefined;
+        if (in_view) fixed = cell;
         colour = cell;
       }
     }
+    if (fixed !== hidden_cell) colour = fixed;
     if (colour === hidden_cell) colour = this.options.filler_colour;
     return this.usable(shape.part, colour) || (shape.size_x * shape.size_y === 1 && is_available(shape.part, colour)) ? colour : undefined;
   }

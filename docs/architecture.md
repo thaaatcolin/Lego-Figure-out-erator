@@ -14,9 +14,10 @@
 | Stage | File | Result |
 |---|---|---|
 | 1. Read | `src/input/load_model.ts` | Triangles in millimetres (`SceneGeometry`), or pixels (`RasterImage`). |
+| 1a. Read STEP text | `src/input/step_text.ts` | Face colours, appearance names and body names. |
 | 1b. Select components | `src/core/components.ts` | The source without the removed bodies. |
 | 1c. Paint | `src/core/faces.ts`, `src/ui/paint_panel.ts` | A chosen catalog colour per triangle. |
-| 2. Fill cells | `src/core/voxelize.ts`, `image_volume.ts` | `VoxelGrid` with a colour and a fill level per cell. |
+| 2. Fill cells | `src/core/surface_field.ts`, `voxelize.ts`, `image_volume.ts` | `VoxelGrid` with a colour and a fill level per cell. |
 | 3. Prepare | `src/core/prepare_volume.ts` | Joined bodies, hollow core, base plate. |
 | 3b. Add joints | `src/core/articulate.ts` | One grid per rigid group, joint parts and planned travel. |
 | 4. Place pieces | `src/core/layout.ts` | Slopes and side tiles first. Then bricks, plates and tiles. |
@@ -29,6 +30,18 @@
 | 8. Export | `src/core/exports.ts`, `src/ui/book.ts` | Parts lists, LDraw file, PDF. |
 
 `src/core/generate.ts` joins the stages. It also searches for the size that meets the piece target or the cost ceiling.
+
+## From source surface to cells
+
+- `SurfaceField` finds the space that a person can see. Three voxels per stud measure it.
+- Closed spaces count as solid. A thin plastic box or car body gets a strong wall, not a wall of loose plates.
+- An opening narrower than about one stud does not lead inside. A larger opening, such as a hatch, stays open.
+- The table closes the bottom. The app fills a shell that is open only at the bottom.
+- A wall that is too thin for the coverage threshold still gets a row of cells without gaps.
+- Panels and ribs less than half a stud deep do not change a flat wall. Bricks cannot show them.
+- Only visible surfaces give a cell its colour. A layer below another layer has no effect.
+- The bottom and narrow gaps have less effect than the top and the sides.
+- Repairs do not change the colour of a cell in plain view.
 
 ## Rules that keep the model buildable
 
@@ -82,6 +95,17 @@
 - The grid sets the steps: 8 mm for width and depth, 3.2 mm for height.
 - A color swap changes the cells before the layout, so each piece exists in its new color.
 - A joint part without the chosen color uses black, white or gray.
+
+## STEP files
+
+- The STEP library gives exact geometry with its CAD faces. It loses the colour of each face, so `step_text.ts` reads the colours from the text of the file.
+- The app gives each body a colour that stands for its number. The library then reports which body each mesh shows.
+- A file can give one copy of a part its own colour. The app keeps the colours of the library for such a file.
+- The library gives linear colours. The app converts them to sRGB.
+- `body_ids` are the solids of the file. Joints use them.
+- `part_ids` divide each solid by appearance. The component list, the removal and the paint use them.
+- The brick engine needs triangles. Each triangle keeps the numbers of its face, part and body.
+- A gray source colour always becomes black, white or a neutral gray.
 
 ## Paint
 

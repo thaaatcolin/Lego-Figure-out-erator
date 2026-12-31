@@ -26,6 +26,9 @@ export function rgb_to_oklab(red: number, green: number, blue: number): Lab {
 
 const colour_labs = colours.map((colour) => rgb_to_oklab(...colour.rgb));
 
+const neutral_names = ["Black", "White", "Light Bluish Gray", "Dark Bluish Gray"];
+const neutral_colours = new Set(colours.flatMap(({ name }, colour) => (neutral_names.includes(name) ? [colour] : [])));
+
 function lab_distance(first: Lab, second: Lab): number {
   return (first[0] - second[0]) ** 2 + (first[1] - second[1]) ** 2 + (first[2] - second[2]) ** 2;
 }
@@ -46,7 +49,13 @@ export class ColourMatcher {
   }
 }
 
-function nearest(lab: Lab, allowed: number[]): number {
+/** Chroma in OKLab below which a colour looks like gray. */
+const gray_limit = 0.02;
+
+function nearest(lab: Lab, choices: number[]): number {
+  // A gray must stay gray. The nearest colour can be dark green or dark brown, because their brightness fits better.
+  const grays = Math.hypot(lab[1], lab[2]) < gray_limit ? choices.filter((colour) => neutral_colours.has(colour)) : [];
+  const allowed = grays.length > 0 ? grays : choices;
   let best = allowed[0];
   let best_distance = Infinity;
   for (const colour of allowed) {
@@ -109,9 +118,8 @@ export function count_colours(cells: Int16Array): Map<number, number> {
 export function nearest_available_colour(part: number, colour: number): number {
   if (is_available(part, colour)) return colour;
   const sold = colours.flatMap((_, other) => (is_available(part, other) ? [other] : []));
-  const neutral = sold.filter((other) => neutral_colours.includes(colours[other].name));
+  // A joint part in a neutral colour is easy to buy, and it does not stand out.
+  const neutral = sold.filter((other) => neutral_colours.has(other));
   return nearest(colour_labs[colour], neutral.length > 0 ? neutral : sold);
 }
 
-/** A joint part in a neutral colour is easy to buy, and it does not stand out. */
-const neutral_colours = ["Black", "White", "Light Bluish Gray", "Dark Bluish Gray"];

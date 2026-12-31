@@ -88,17 +88,17 @@ describe("build envelope", () => {
 });
 
 describe("components", () => {
-  const duck = find_components(sample_duck());
+  const duck = find_components({ ...sample_duck(), body_ids: undefined, body_names: undefined });
 
   test("a mesh without names is divided into its closed bodies", () => {
-    expect(duck.body_names).toHaveLength(4);
+    expect(duck.body_names).toHaveLength(6);
     const listed = list_components(duck);
     expect(listed.reduce((sum, { triangles }) => sum + triangles, 0)).toBe(duck.positions.length / 9);
     expect(listed.every(({ size }) => size.every((length) => length > 0))).toBe(true);
   });
 
   test("a removed component is not in the build", () => {
-    const rest = without_components(arm_scene, new Set([2]));
+    const rest = without_components(find_components(arm_scene), new Set([2]));
     expect(new Set(rest.body_ids)).toEqual(new Set([0, 1]));
     expect(scene_bounds(rest).size[2]).toBeLessThan(0.8 * scene_bounds(arm_scene).size[2]);
     const result = build(rest, { sizing: "size", max_width_mm: 600, max_depth_mm: 600, max_height_mm: 200, joints: arm_joints });
@@ -107,7 +107,7 @@ describe("components", () => {
   });
 
   test("at least one component must stay", () => {
-    expect(() => without_components(duck, new Set([0, 1, 2, 3]))).toThrow("at least one");
+    expect(() => without_components(duck, new Set([0, 1, 2, 3, 4, 5]))).toThrow("at least one");
   });
 });
 

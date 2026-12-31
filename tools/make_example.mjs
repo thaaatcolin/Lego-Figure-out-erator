@@ -1,7 +1,7 @@
 /**
  * Convert a STEP or STL file into a small example file for the app.
  * Run: node tools/make_example.mjs <input.step or input.stl> <output.bin> [detail]
- * Detail is the largest surface error as a part of the model size. The default is 0.002.
+ * Detail is the largest surface error as a part of the model size. The default is 0.0005.
  * Needs Node.js 22.18 or later. The colours are sRGB.
  * Layout after zlib: header length (uint32), header (JSON), indices (uint32), triangle colours (uint8), positions (int16).
  */
@@ -11,13 +11,12 @@ import start_occt from "occt-import-js";
 import { import_step } from "../src/input/step_text.ts";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 
-const [input, output, detail = "0.002"] = process.argv.slice(2);
+const [input, output, detail = "0.0005"] = process.argv.slice(2);
 const content = readFileSync(input);
 const { root, meshes, colour_names } = input.toLowerCase().endsWith(".stl") ? read_stl(content) : await read_step(content);
 
 async function read_step(bytes) {
-  const occt = await start_occt();
-  return import_step(occt, new Uint8Array(bytes), {
+  return import_step(start_occt, new Uint8Array(bytes), {
     linearUnit: "millimeter", linearDeflectionType: "bounding_box_ratio", linearDeflection: Number(detail), angularDeflection: 0.6,
   });
 }

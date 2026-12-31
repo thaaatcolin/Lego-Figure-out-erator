@@ -102,6 +102,9 @@
 - The app gives each body a colour that stands for its number. The library then reports which body each mesh shows.
 - A file can give one copy of a part its own colour. The app keeps the colours of the library for such a file.
 - The library gives linear colours. The app converts them to sRGB.
+- The library gives no error when its memory is full. The bodies then have no triangles.
+- The app divides a file above 60 MB into pieces. Each piece has the full assembly and some of the bodies.
+- The largest surface error is 0.0005 of the model size. A larger error lets an inner face show through thin glass.
 - `body_ids` are the solids of the file. Joints use them.
 - `part_ids` divide each solid by appearance. The component list, the removal and the paint use them.
 - The brick engine needs triangles. Each triangle keeps the numbers of its face, part and body.

@@ -8,7 +8,7 @@ import { colours, parts } from "../src/core/catalog";
 import { orient_scene } from "../src/input/load_model";
 import { check_build } from "./check_build";
 
-test.each([["cybertruck", 500, "z"], ["airstream", 500, "y"], ["waverunner", 500, "y"], ["cooler", 500, "y"], ["box", 1000, "y"]] as const)("the %s example is connected and follows the building rules", (name, target_pieces, up) => {
+test.each([["cybertruck", 500, "z"], ["airstream", 500, "y"], ["waverunner", 500, "y"], ["cooler", 500, "z"], ["box", 1000, "y"], ["cobot", 500, "y"]] as const)("the %s example is connected and follows the building rules", (name, target_pieces, up) => {
   const scene = find_components(read_example(readFileSync(`src/examples/${name}.bin`)));
   const result = generate({ type: "scene", scene: orient_scene(scene, up, 0) }, { ...default_parameters, target_pieces });
   expect(result.stability.connected).toBe(true);
@@ -31,7 +31,7 @@ test.each(Object.entries(example_settings))("%s at the website preset retains it
   const { pieces, nx, ny, nz } = result.model;
   const color = (name: string) => colours.findIndex((item) => item.name === name);
   const count = (name: string) => pieces.filter((piece) => piece.colour === color(name)).length;
-  if (name === "box") {
+  if (name === "box" || name === "cooler") {
     const edge = Math.min(...pieces.filter(p=>p.section==="lid").map(p=>p.z));
     expect(edge).toBeGreaterThan(nz/2);
     expect(edge).toBeLessThan(nz);
@@ -102,10 +102,16 @@ test.each(Object.entries(example_settings))("%s at the website preset retains it
     expect(pieces.some((p) => p.z > nz * 0.9 && p.colour === color("White"))).toBe(true);
     expect(count("Black")).toBeGreaterThan(20);
   } else if (name === "waverunner") {
-    expect(count("Medium Azure")).toBeGreaterThan(100);
-    expect(pieces.some((p) => p.z + p.size_z >= nz - 1 && p.colour === color("Black"))).toBe(true);
+    expect(scene.body_solids).toEqual(Array(22).fill(true));
+    expect(count("Lavender")).toBeGreaterThan(100);
+    expect(pieces.some(p=>parts[p.part].kind==="bow")).toBe(true);
+  } else if (name==="cobot") {
+    expect(scene.body_solids).toEqual(Array(9).fill(true));
+    expect(count("White")).toBeGreaterThan(100);
+    expect(count("Bright Green")).toBeGreaterThan(100);
   } else {
-    expect(count("Blue")).toBeGreaterThan(100);
+    expect(scene.body_solids).toEqual([true,true,true,false]);
+    expect(count("White")).toBeGreaterThan(10);
     expect(count("Light Bluish Gray")).toBeGreaterThan(50);
   }
 });

@@ -23,8 +23,9 @@ Your models and collections stay in your browser. To work without a connection, 
 | Cybertruck | Smoked glazing, trim, headlamps and four tires on stopped Technic axles. |
 | Airstream | Tandem wheels, wraparound glazing and the curved roof. |
 | Greenmade 27G box | A black tub and a separate yellow lid. This uncolored model has a suggested palette. |
-| Coleman cooler | Select and recolor the individual components. |
-| Waverunner | Try the suggested palette on this uncolored example. |
+| Coleman cooler | The revised STEP model with three solids and one surface body. |
+| Jet Ski | The revised STEP model with 22 solids. It uses the original single pale color. |
+| Cobot | Nine solids with white and green finishes. The automatic base supports the arm. |
 
 The working grid is one stud wide and one plate high (8 × 8 × 3.2 mm). Very small features may disappear or occupy a full cell. Increase the target for more detail. **Lock** keeps a dimension on the build grid. Clear **Keep proportions** to let other dimensions change. The limit is 96 inches on each axis. Large builds can use more than 1 GB of memory.
 

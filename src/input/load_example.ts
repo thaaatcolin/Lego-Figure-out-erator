@@ -10,8 +10,9 @@ import type { StepNode } from "./step_text";
 export const example_settings = {
   cybertruck: { name: "Cybertruck", up: "z", detail: 1775 },
   airstream: { name: "Airstream", up: "y", detail: 3250 },
-  waverunner: { name: "Waverunner", up: "y", detail: 1200, suggested: ["Medium Azure", "Black", "White", "Black", "Black"] },
-  cooler: { name: "Coleman cooler", up: "y", detail: 1000 },
+  waverunner: { name: "Jet Ski", up: "y", detail: 1500 },
+  cobot: { name: "Cobot", up: "y", detail: 1600 },
+  cooler: { name: "Coleman cooler", up: "z", detail: 1000 },
   box: { name: "Greenmade 27G box", up: "y", detail: 1200, suggested: ["Black", "Yellow"] },
 } as const;
 

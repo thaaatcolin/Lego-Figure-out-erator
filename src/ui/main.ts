@@ -61,6 +61,7 @@ const model_examples: Record<string, { load: () => Promise<{ default: string }>;
   cybertruck: { load: () => import("../examples/cybertruck.bin?inline"), ...example_settings.cybertruck },
   airstream: { load: () => import("../examples/airstream.bin?inline"), ...example_settings.airstream },
   waverunner: { load: () => import("../examples/waverunner.bin?inline"), ...example_settings.waverunner },
+  cobot: { load: () => import("../examples/cobot.bin?inline"), ...example_settings.cobot },
   cooler: { load: () => import("../examples/cooler.bin?inline"), ...example_settings.cooler },
   box: { load: () => import("../examples/box.bin?inline"), ...example_settings.box },
 };

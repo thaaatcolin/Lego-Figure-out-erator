@@ -162,7 +162,7 @@ try {
   browser = await chromium.launch({ channel: "chrome", headless: true, args: ["--enable-unsafe-swiftshader"] });
   await vehicle(await open(address));
   const offline = pathToFileURL("dist/Figure-out-erato.html").href;
-  await container(await open(offline), "box");
+  for (const key of ["box", "cooler"]) await container(await open(offline), key);
   assert.deepEqual(errors, []);
   console.log("Production website and standalone browser checks passed.");
 } finally {

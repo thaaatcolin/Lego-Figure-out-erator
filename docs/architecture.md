@@ -97,7 +97,7 @@
 ## Examples
 
 - Duck, House and Heart come from code in `src/core/samples.ts`.
-- The five models in `src/examples/` contain compressed tessellation, body and face ranges, colours and available solid flags. The website loads each on demand. The offline file embeds all of them.
+- The six CAD examples in `src/examples/` contain compressed tessellation, body and face ranges, colours and available solid flags. The website loads each on demand. The offline file embeds all of them. The Jet Ski retains the internal key `waverunner`.
 - Make an example file with `node tools/make_example.mjs <input.step or input.stl> <output.bin>`.
 - Set the orientation and initial piece target in `example_settings` in `src/input/load_example.ts`. Add the import to `model_examples` in `src/ui/main.ts` and its button to `index.html`. Optional example palettes apply only to uncolored examples.
 

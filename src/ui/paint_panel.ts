@@ -1,5 +1,6 @@
 import { colours } from "../core/catalog";
 import { FaceFinder } from "../core/faces";
+import type { FaceMatch } from "../core/faces";
 import type { SceneGeometry } from "../core/types";
 import { make_colour_picker, swatch } from "./colour_picker";
 import type { ComponentsPanel } from "./components_panel";
@@ -18,12 +19,16 @@ function element<Type extends HTMLElement>(id: string): Type {
 export class PaintPanel {
   /** Triangles of the selected faces. */
   readonly faces = new Set<number>();
-  private face_count = 0;
+  /** Clicks are replayed when the matching rule changes so the highlight always describes the next paint operation. */
+  private seeds: number[] = [];
   private scene: SceneGeometry | undefined;
   private finder: FaceFinder | undefined;
   private history: Int16Array[] = [];
   private readonly picker = make_colour_picker((colour) => this.paint(this.selected_triangles(), colour));
   private readonly angle = element<HTMLInputElement>("face_angle");
+  private readonly match = element<HTMLSelectElement>("face_match");
+  private readonly tolerance = element<HTMLInputElement>("face_tolerance");
+  private readonly scope = element<HTMLInputElement>("face_scope");
   private readonly source_colour = element<HTMLButtonElement>("use_source_colour");
   private readonly undo_button = element<HTMLButtonElement>("undo_paint");
   private readonly clear_button = element<HTMLButtonElement>("clear_paint");
@@ -40,7 +45,13 @@ export class PaintPanel {
       else this.clear_selection();
       this.draw();
     });
-    this.angle.addEventListener("input", () => this.draw());
+    for (const control of [this.angle, this.match, this.tolerance, this.scope]) control.addEventListener("input", () => {
+      this.faces.clear();
+      for (const triangle of this.seeds) if (!this.faces.has(triangle)) this.apply_selection(triangle);
+      this.draw();
+      this.on_mark();
+    });
+    element("clear_face_selection").addEventListener("click", () => this.clear_selection());
     this.source_colour.addEventListener("click", () => this.paint(this.selected_triangles(), no_paint));
     this.undo_button.addEventListener("click", () => {
       const before = this.history.pop();
@@ -60,7 +71,7 @@ export class PaintPanel {
     this.finder = undefined;
     this.history = [];
     this.faces.clear();
-    this.face_count = 0;
+    this.seeds = [];
     if (scene) scene.paint ??= new Int16Array(scene.positions.length / 9).fill(no_paint);
     this.draw();
   }
@@ -68,22 +79,31 @@ export class PaintPanel {
   /** Select the face at this triangle, or remove it from the selection. */
   toggle_face(triangle: number): void {
     if (!this.scene) return;
-    const face = this.find_faces().face_of(triangle, this.angle.valueAsNumber);
-    if (this.faces.has(triangle)) {
-      for (const member of face) this.faces.delete(member);
-      this.face_count = this.faces.size === 0 ? 0 : Math.max(1, this.face_count - 1);
-    } else {
-      for (const member of face) this.faces.add(member);
-      this.face_count++;
-    }
+    this.apply_selection(triangle);
+    this.seeds = this.seeds.filter((seed) => this.faces.has(seed));
+    if (this.faces.has(triangle)) this.seeds.push(triangle);
     this.draw();
     this.on_mark();
+  }
+
+  private apply_selection(triangle: number): void {
+    const face = this.find_faces().face_of(triangle, this.angle.valueAsNumber, {
+      mode: this.match.value as FaceMatch["mode"],
+      tolerance: this.tolerance.valueAsNumber / 100,
+      same_body: this.scope.checked,
+      removed: this.components.removed,
+    });
+    if (this.faces.has(triangle)) {
+      for (const member of face) this.faces.delete(member);
+    } else {
+      for (const member of face) this.faces.add(member);
+    }
   }
 
   clear_selection(): void {
     if (this.faces.size === 0) return;
     this.faces.clear();
-    this.face_count = 0;
+    this.seeds = [];
     this.draw();
     this.on_mark();
   }
@@ -93,7 +113,7 @@ export class PaintPanel {
     if (this.components.selected.size > 0) {
       document.querySelector<HTMLInputElement>('input[name="select_mode"][value="components"]')!.checked = true;
       this.faces.clear();
-      this.face_count = 0;
+      this.seeds = [];
     }
     this.draw();
   }
@@ -131,7 +151,7 @@ export class PaintPanel {
   /** The selection ends here, because its orange mark covers the new colour. */
   private changed(colour?: number): void {
     this.faces.clear();
-    this.face_count = 0;
+    this.seeds = [];
     this.components.clear_selection();
     this.draw();
     this.on_mark();
@@ -140,12 +160,17 @@ export class PaintPanel {
 
   private draw(): void {
     const is_faces = this.mode === "faces";
-    const count = is_faces ? this.face_count : this.components.selected.size;
+    const count = is_faces && this.scene ? this.find_faces().count(this.faces, this.angle.valueAsNumber) : this.components.selected.size;
     const noun = is_faces ? "face" : "component";
     element("paint_status").textContent = count > 0
       ? `${count} ${noun}${count === 1 ? " is" : "s are"} selected. Choose a color.`
       : `Select a ${noun} in the 3D view.`;
-    element("face_angle_field").hidden = !is_faces || !this.scene || this.find_faces().is_exact;
+    element("face_options").hidden = !is_faces;
+    element("clear_face_selection").hidden = !is_faces || !count;
+    element("face_tolerance_field").hidden = this.match.value !== "colour";
+    element("face_tolerance_value").textContent = this.tolerance.value === "0" ? "Exact" : this.tolerance.value;
+    element("face_scope_field").hidden = !["plane", "colour"].includes(this.match.value) || (this.scene?.body_names?.length ?? 0) < 2;
+    element("face_angle_field").hidden = !is_faces || !this.scene || !(this.match.value === "smooth" || (this.match.value === "single" && !this.find_faces().is_exact));
     element("face_angle_value").textContent = `${this.angle.value}°`;
     for (const button of this.picker.querySelectorAll("button")) button.disabled = count === 0;
     this.source_colour.disabled = count === 0;

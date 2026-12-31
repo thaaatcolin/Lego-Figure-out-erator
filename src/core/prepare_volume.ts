@@ -55,13 +55,15 @@ export function trim_grid(grid: VoxelGrid, vertical_step: number): VoxelGrid {
 export interface JoinResult {
   bridged: number;
   dropped: number;
+  needs_base: boolean;
 }
 
 /**
- * Join bodies that do not touch. Short gaps get a bridge of cells. Far bodies are removed.
+ * Join bodies that do not touch. Grounded bodies can share a base, leaving real
+ * gaps between them. Bridge short gaps to floating details where possible.
  * Works on blocks that are `vertical_step` plates high.
  */
-export function join_loose_bodies(grid: VoxelGrid, vertical_step: number): JoinResult {
+export function join_loose_bodies(grid: VoxelGrid, vertical_step: number, allow_base: boolean): JoinResult {
   const { nx, ny, cells } = grid;
   const levels = Math.floor(grid.nz / vertical_step);
   const layer = nx * ny;
@@ -106,11 +108,12 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number): JoinR
     sizes.push(size);
     first_blocks.push(start);
   }
-  const result: JoinResult = { bridged: 0, dropped: 0 };
+  const result: JoinResult = { bridged: 0, dropped: 0, needs_base: false };
   if (sizes.length < 2) return result;
 
   const main = sizes.reduce((best, size, label) => (size > sizes[best] ? label : best), 0);
   const total = sizes.reduce((sum, size) => sum + size, 0);
+  const min_size = Math.max(2, total * 0.002);
   const max_gap = Math.min(250, Math.max(4, Math.round(0.12 * Math.max(nx, ny, levels))));
   // Search outward from the main body. Each found body joins the search front.
   const unknown = 255;
@@ -138,6 +141,14 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number): JoinR
   };
   absorb(main);
   const joined = new Set([main]);
+  if (allow_base && first_blocks[main] < layer) {
+    for (let label = 0; label < sizes.length; label++) {
+      if (label === main || first_blocks[label] >= layer || sizes[label] < min_size) continue;
+      joined.add(label);
+      absorb(label);
+      result.needs_base = true;
+    }
+  }
   while (front.length > 0) {
     const current = front;
     front = [];
@@ -147,7 +158,16 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number): JoinR
         if (!has_neighbour(block, direction) || distance[neighbour] !== unknown) continue;
         const label = labels[neighbour];
         if (label >= 0) {
-          if (sizes[label] < Math.max(2, total * 0.002)) continue;
+          // A thin, angled detail can fall below the fill threshold for one or
+          // two cells. Only reconnect it if the source spans the entire gap.
+          if (sizes[label] < min_size) {
+            if (distance[block] > 2 || grid.coverage[cell_of(neighbour)] < 32) continue;
+            let supported = true;
+            for (let step = block; distance[step] > 0; step += steps[arrival[step] ^ 1]) {
+              if (grid.coverage[cell_of(step)] === 0) supported = false;
+            }
+            if (!supported) continue;
+          }
           for (let step = block; distance[step] > 0; step += steps[arrival[step] ^ 1]) {
             const colour = body_colour(cells, cell_of(neighbour), vertical_step, layer);
             for (let plate = 0; plate < vertical_step; plate++) cells[cell_of(step) + plate * layer] = colour;
@@ -202,7 +222,8 @@ export function hollow_out(grid: VoxelGrid, shell_studs: number, reinforce: bool
   for (let band = bands - 1; band >= 0; band--) {
     const candidate = new Uint8Array(layer);
     for (let cell = 0; cell < layer; cell++) {
-      candidate[cell] = band + 1 < bands && cores[band][cell] && solid[band + 1][cell] && (band === 0 || solid[band - 1][cell]) ? 1 : 0;
+      // Keep the bottom skin, including under a hollow shell.
+      candidate[cell] = band > 0 && band + 1 < bands && cores[band][cell] && solid[band + 1][cell] && solid[band - 1][cell] ? 1 : 0;
     }
     voids[band] = limit_ceiling(candidate, voids[band + 1] ?? new Uint8Array(layer), nx, ny);
   }

@@ -1,3 +1,4 @@
+import { colours } from "./catalog";
 import { ColourMatcher } from "./colour_match";
 import { cast_lines, SurfaceField, triangle_normal } from "./surface_field";
 import type { GridSize } from "./surface_field";
@@ -69,13 +70,14 @@ export function voxelize(
   }
 
   const size = { nx, ny, nz };
-  const field = new SurfaceField(points, size);
+  const field = new SurfaceField(points, size, scene);
   const coverage = field.coverage();
   if (vertical_step === 3) average_brick_bands(coverage, size);
   const flat_coverage = flatten_relief(coverage, size);
   const filled = threshold_cells(flat_coverage, size, vertical_step);
   settle_close_calls(flat_coverage, filled, size, vertical_step);
   add_thin_walls(points, filled, field, size, vertical_step);
+  close_pinholes(filled, coverage, size, vertical_step);
   if (vertical_step === 1) thicken_sheets(filled, size);
   fill_narrow_undersides(filled, size);
   const cells = colour_cells(scene, points, filled, field, size, matcher, base_colour, vertical_step);
@@ -86,6 +88,25 @@ export function voxelize(
     grid: { nx, ny, nz, cells, coverage: rounded },
     offset: [offset[0], offset[1], offset[2]],
   };
+}
+
+/** Repair isolated holes in a continuous sheet. Opposite edges alone can be a
+ * slot. Require four coplanar neighbors and source material in the gap. */
+function close_pinholes(filled: Uint8Array, coverage: Float32Array, { nx, ny, nz }: GridSize, step: number): void {
+  const layer = nx * ny;
+  const stride = layer * step;
+  const repairs: number[] = [];
+  for (let z = 0; z < nz; z += step) {
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+      const at = x + nx * y + layer * z;
+      if (filled[at] || coverage[at] < thin_threshold) continue;
+      const across = x > 0 && x + 1 < nx && filled[at - 1] && filled[at + 1];
+      const along = y > 0 && y + 1 < ny && filled[at - nx] && filled[at + nx];
+      const up = z > 0 && z + step < nz && filled[at - stride] && filled[at + stride];
+      if ((across && along) || ((across || along) && up)) repairs.push(at);
+    }
+  }
+  for (const at of repairs) for (let dz = 0; dz < step; dz++) filled[at + dz * layer] = 1;
 }
 
 function clamp_cell(value: number, count: number): number {
@@ -321,7 +342,8 @@ function thicken_sheets(filled: Uint8Array, { nx, ny, nz }: GridSize): void {
   for (const cell of extra) filled[cell] = 1;
 }
 
-function sample_colour(scene: SceneGeometry, triangle: number, weight_b: number, weight_c: number): [number, number, number] {
+/** Sample the original vertex colors and texture at a point on a triangle. */
+export function sample_colour(scene: SceneGeometry, triangle: number, weight_b: number, weight_c: number): [number, number, number] {
   const weight_a = 1 - weight_b - weight_c;
   const base = triangle * 9;
   const mix = (channel: number) =>
@@ -365,18 +387,25 @@ function colour_cells(
   if (!scene.has_colour && !paint?.some((colour) => colour >= 0)) return cells;
 
   const votes = new Map<number, number>();
-  const key_stride = 64;
+  const key_stride = colours.length;
   const flat_colours = new Int16Array(points.length / 9).fill(-1);
   const colour_at = (triangle: number, weight_b: number, weight_c: number): number => {
     const painted = paint?.[triangle] ?? -1;
     if (painted >= 0) return painted;
     if (!scene.has_colour) return base_colour;
-    if (scene.texture_indices[triangle] >= 0) return matcher.match(...sample_colour(scene, triangle, weight_b, weight_c));
-    if (flat_colours[triangle] < 0) flat_colours[triangle] = matcher.match(...sample_colour(scene, triangle, 1 / 3, 1 / 3));
+    if (flat_colours[triangle] === -1) {
+      const at = triangle * 9;
+      const varying = scene.texture_indices[triangle] >= 0 || [0, 1, 2].some((i) =>
+        scene.colours[at + i] !== scene.colours[at + i + 3] || scene.colours[at + i] !== scene.colours[at + i + 6]);
+      flat_colours[triangle] = varying ? -2 : matcher.match(scene.colours[at], scene.colours[at + 1], scene.colours[at + 2]);
+    }
+    if (flat_colours[triangle] === -2) return matcher.match(...sample_colour(scene, triangle, weight_b, weight_c));
     return flat_colours[triangle];
   };
   const counts = [nx, ny, nz];
-  const lines_per_cell = [field.per_stud, field.per_stud, 1];
+  // Sample thin trim and window borders between plate centers. Normalize the
+  // votes by actual face area so extra rays do not bias side colors.
+  const lines_per_cell = [field.per_stud, field.per_stud, field.per_stud === 3 ? 2 : 1];
   const strides = [1, nx, nx * ny];
   /** Distance that a surface can be from its cell, about one stud. */
   const reach = [1.3, 1.3, 3];
@@ -388,6 +417,7 @@ function colour_cells(
   for (let across = 0; across < 3; across++) {
     const [first, second] = [(across + 1) % 3, (across + 2) % 3];
     const per_cell: [number, number] = [lines_per_cell[first], lines_per_cell[second]];
+    const area = (across === 2 ? stud_pitch_mm : plate_height_mm) / (per_cell[0] * per_cell[1]);
     const line_count = counts[first] * per_cell[0];
     const starts = new Int32Array(line_count * counts[second] * per_cell[1]).fill(-1);
     const [next, depths, line_colours, weights]: number[][] = [[], [], [], []];
@@ -399,7 +429,7 @@ function colour_cells(
       weights.push((paint?.[triangle] ?? -1) >= 0 ? paint_weight : 1);
     });
     const place = [0, 0, 0];
-    const voxel = 1 / lines_per_cell[across];
+    const voxel = across === 2 ? 1 : 1 / field.per_stud;
     for (let line = 0; line < starts.length; line++) {
       if (starts[line] < 0) continue;
       const order: number[] = [];
@@ -415,20 +445,22 @@ function colour_cells(
         for (const side of [-1, 1]) {
           const other = order[at + side];
           const gap = other === undefined ? Infinity : Math.abs(depths[other] - depth);
-          let is_visible = across === 2 && side === -1 && depth < 0.05;
+          let is_visible = other === undefined;
           for (let step = 0.25; step <= 2 && step * voxel < gap && !is_visible; step += 0.25) {
             place[across] = depth + side * step * voxel;
             is_visible = field.is_outside(place[0], place[1], place[2]);
           }
           if (!is_visible) continue;
           // The first filled cell behind the surface shows this colour.
-          const start = Math.floor(depth - side * 1e-4);
+          // A thin sheet rounds to either side of its mathematical plane. Start
+          // just outside it, otherwise a buried cell gets the visible paint.
+          const start = Math.floor(depth + side * Math.min(0.49, gap * 0.5));
           for (let cell = start; Math.abs(cell - start) <= reach[across]; cell -= side) {
             if (cell < 0 || cell >= counts[across]) continue;
             const index = base + cell * strides[across];
             if (!filled[index]) continue;
             const key = (index - (Math.floor(index / strides[2]) % vertical_step) * strides[2]) * key_stride + line_colours[order[at]];
-            votes.set(key, (votes.get(key) ?? 0) + weights[order[at]] * (gap <= deep_view[across] ? hidden_view : across === 2 && side === -1 ? bottom_view : 1));
+            votes.set(key, (votes.get(key) ?? 0) + area * weights[order[at]] * (gap <= deep_view[across] ? hidden_view : across === 2 && side === -1 ? bottom_view : 1));
             break;
           }
         }

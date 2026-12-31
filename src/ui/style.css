@@ -141,6 +141,7 @@ small { display: block; font-size: 13px; color: var(--quiet); font-weight: 400; 
 #painted span { flex: 1; }
 #painted button { min-height: 36px; padding: 4px 10px; font-size: 14px; }
 #painted:empty { display: none; }
+#face_options { display: grid; gap: 8px; }
 
 .joint_head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .joint_head button { flex: none; padding-inline: 12px; }

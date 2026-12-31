@@ -1,4 +1,7 @@
 import { corner_numbers } from "./components";
+import { colours } from "./catalog";
+import { rgb_to_oklab } from "./colour_match";
+import { sample_colour } from "./voxelize";
 import type { SceneGeometry } from "./types";
 
 /** Joins numbers into groups. */
@@ -20,9 +23,6 @@ export class NumberGroups {
   }
 }
 
-/** Average number of faces per component in a CAD file. Even a cylinder has three. */
-const least_faces = 3;
-
 /** Two triangles of one component that share an edge. */
 interface SharedEdges {
   first: number[];
@@ -40,23 +40,67 @@ export class FaceFinder {
   readonly is_exact: boolean;
   private edges: SharedEdges | undefined;
   private found: { angle: number; ids: ArrayLike<number> } | undefined;
+  private normals?: Float32Array;
 
   constructor(private readonly scene: SceneGeometry) {
-    // An example made from an STL file has about one connected surface per component, so its numbers are not faces.
-    this.is_exact = scene.face_ids !== undefined && new Set(scene.face_ids).size >= least_faces * (scene.body_names?.length ?? 1);
+    this.is_exact = scene.face_ids !== undefined;
   }
 
   /** Every triangle of the face that holds this triangle. */
-  face_of(triangle: number, sharp_angle: number): number[] {
-    const ids = this.is_exact ? this.scene.face_ids! : this.ids_at(sharp_angle);
+  face_of(triangle: number, sharp_angle: number, match: FaceMatch = {}): number[] {
+    const { body_ids, paint } = this.scene;
+    const { mode = "single", same_body = false, tolerance = 0, removed } = match;
+    const body = body_ids?.[triangle] ?? 0;
+    const ids = mode === "smooth" || !this.is_exact ? this.ids_at(sharp_angle) : this.scene.face_ids!;
+    const sample = (at: number): [number, number, number] => {
+      const chosen = paint?.[at] ?? -1;
+      return chosen >= 0 ? colours[chosen].rgb : sample_colour(this.scene, at, 1 / 3, 1 / 3);
+    };
+    const target = mode === "colour" ? rgb_to_oklab(...sample(triangle)) : undefined;
+    const matches_colour = (at: number) => {
+      if (!target) return false;
+      const lab = rgb_to_oklab(...sample(at));
+      return Math.hypot(lab[0] - target[0], lab[1] - target[1], lab[2] - target[2]) <= tolerance;
+    };
+    const in_plane = mode === "plane" ? this.plane_test(triangle) : undefined;
     const face: number[] = [];
-    for (let other = 0; other < ids.length; other++) if (ids[other] === ids[triangle]) face.push(other);
+    for (let other = 0; other < ids.length; other++) {
+      const other_body = body_ids?.[other] ?? 0;
+      if (removed?.has(this.scene.part_ids?.[other] ?? 0) || (same_body && other_body !== body)) continue;
+      const selected = in_plane ? in_plane(other) : target ? matches_colour(other) : other_body === body && ids[other] === ids[triangle];
+      if (selected) face.push(other);
+    }
     return face;
+  }
+
+  count(triangles: ReadonlySet<number>, sharp_angle: number): number {
+    if (triangles.size === 0) return 0;
+    const ids = this.scene.face_ids ?? this.ids_at(sharp_angle);
+    const unique = new Set<number>();
+    for (const triangle of triangles) unique.add(ids[triangle]);
+    return unique.size;
+  }
+
+  private plane_test(triangle: number): (other: number) => boolean {
+    const { positions } = this.scene;
+    const normals = this.normals ??= triangle_normals(positions);
+    const [x, y, z] = normals.subarray(3 * triangle, 3 * triangle + 3);
+    const distance = (at: number) => x * positions[at] + y * positions[at + 1] + z * positions[at + 2];
+    const plane = distance(9 * triangle);
+    let extent = 0;
+    for (let at = 0; at < positions.length; at += 3) extent = Math.max(extent, Math.abs(distance(at) - plane));
+    const tolerance = Math.max(1e-6, extent * 0.0001);
+    return (other) => {
+      const n = other * 3;
+      if (Math.abs(x * normals[n] + y * normals[n + 1] + z * normals[n + 2]) < 0.99996) return false;
+      for (let at = other * 9; at < other * 9 + 9; at += 3) if (Math.abs(distance(at) - plane) > tolerance) return false;
+      return true;
+    };
   }
 
   private ids_at(angle: number): ArrayLike<number> {
     if (this.found?.angle !== angle) {
-      this.edges ??= find_shared_edges(this.scene);
+      this.edges ??= find_shared_edges(this.scene, this.normals ??= triangle_normals(this.scene.positions));
       const { first, second, angles } = this.edges;
       const triangles = this.scene.positions.length / 9;
       const groups = new NumberGroups(triangles);
@@ -67,9 +111,16 @@ export class FaceFinder {
   }
 }
 
-function find_shared_edges({ positions, body_ids }: SceneGeometry): SharedEdges {
+export interface FaceMatch {
+  mode?: "single" | "smooth" | "plane" | "colour";
+  same_body?: boolean;
+  /** Euclidean distance in OKLab. Zero selects exact matches. */
+  tolerance?: number;
+  removed?: ReadonlySet<number>;
+}
+
+function find_shared_edges({ positions, body_ids, colours, texture_indices }: SceneGeometry, normals: Float32Array): SharedEdges {
   const corners = corner_numbers(positions);
-  const normals = triangle_normals(positions);
   const edges: SharedEdges = { first: [], second: [], angles: [] };
   /** The last triangle on each edge. The sign gives the direction of the edge in that triangle. */
   const known = new Map<number, number>();
@@ -85,6 +136,12 @@ function find_shared_edges({ positions, body_ids }: SceneGeometry): SharedEdges 
       if (entry === undefined) continue;
       const other = Math.abs(entry) - 1;
       if (body_ids && body_ids[other] !== body_ids[triangle]) continue;
+      if (texture_indices[other] !== texture_indices[triangle]) continue;
+      // A flush window and its surrounding panel can meet without a sharp edge.
+      const start = 3 * (3 * triangle + side);
+      const other_start = [0, 1, 2].find((index) => corners[3 * other + index] === from)!;
+      const mate = 3 * (3 * other + other_start);
+      if ([0, 1, 2].some((channel) => Math.abs(colours[start + channel] - colours[mate + channel]) > 4)) continue;
       // Neighbours use a shared edge in opposite directions. Otherwise one of them is inside out.
       const flip = Math.sign(entry) === direction ? -1 : 1;
       const cosine = [0, 1, 2].reduce((sum, axis) => sum + normals[3 * triangle + axis] * normals[3 * other + axis], 0) * flip;

@@ -25,6 +25,51 @@ const small = { ...default_parameters, target_pieces: 150, base_colour: red };
 const share = ({ model }: GenerationResult, colour: number) => model.pieces.filter((piece) => piece.colour === colour).length / model.pieces.length;
 
 describe("faces", () => {
+  test("a single CAD face is distinct from connected and coplanar faces", () => {
+    const scene = cube(true);
+    scene.face_ids = Uint32Array.from({ length: 12 }, (_, i) => i);
+    const finder = new FaceFinder(scene);
+    expect(finder.face_of(3, 25)).toEqual([3]);
+    expect(finder.face_of(3, 25, { mode: "smooth" })).toEqual([2, 3]);
+    expect(finder.face_of(3, 25, { mode: "plane" })).toEqual([2, 3]);
+  });
+
+  test("a material seam stops surface selection, and similar color respects scope and removal", () => {
+    const scene = cube(true);
+    scene.body_ids = scene.part_ids = new Uint16Array(12).fill(1, 4);
+    scene.colours.fill(85, 0, 9).fill(88, 18, 27).fill(85, 36, 45);
+    const finder = new FaceFinder(scene);
+    expect(finder.face_of(0, 25)).toEqual([0]);
+    expect(finder.face_of(0, 25, { mode: "colour" })).toEqual([0, 4]);
+    const similar = { mode: "colour", tolerance: 0.03 } as const;
+    expect(finder.face_of(0, 25, similar)).toEqual([0, 2, 4]);
+    expect(finder.face_of(0, 25, { ...similar, same_body: true })).toEqual([0, 2]);
+    expect(finder.face_of(0, 25, { ...similar, removed: new Set([1]) })).toEqual([0, 2]);
+  });
+
+  test("color matching distinguishes areas of one texture and respects a paint override", () => {
+    const scene = cube(true);
+    scene.colours.fill(255);
+    scene.texture_indices.fill(0);
+    scene.textures.push({ width: 2, height: 1, data: new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255]) });
+    scene.uvs = new Float32Array(12 * 6).fill(0.75, 12);
+    const finder = new FaceFinder(scene);
+    expect(finder.face_of(0, 25, { mode: "colour" })).toEqual([0, 1]);
+    scene.paint = new Int16Array(12).fill(-1);
+    scene.paint[1] = blue;
+    expect(finder.face_of(0, 25, { mode: "colour" })).toEqual([0]);
+  });
+
+  test("all four truck tires can be selected from one original appearance", () => {
+    const scene = find_components(read_example(readFileSync("src/examples/cybertruck.bin")), "bodies");
+    const tires = scene.body_names!.flatMap((name, index) => name.includes("Tire") ? [index] : []);
+    const seed = scene.body_ids!.indexOf(tires[0]);
+    const faces = new FaceFinder(scene).face_of(seed, 25, { mode: "colour" });
+    const selected = new Set(faces.map((triangle) => scene.body_ids![triangle]));
+    expect(tires).toHaveLength(4);
+    expect(tires.every((id) => selected.has(id))).toBe(true);
+  });
+
   test("a sharp edge ends a face of a mesh", () => {
     const finder = new FaceFinder(cube());
     expect(finder.is_exact).toBe(false);

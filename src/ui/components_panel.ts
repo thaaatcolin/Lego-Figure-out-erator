@@ -55,6 +55,12 @@ export class ComponentsPanel {
     this.draw();
   }
 
+  update_colours(components: ComponentInfo[]): void {
+    components.forEach(({ rgb }, index) => {
+      this.rows[index].pick.querySelector("i")!.style.background = `rgb(${rgb.join(",")})`;
+    });
+  }
+
   toggle(component: number): void {
     if (this.removed.has(component)) return;
     if (!this.selected.delete(component)) this.selected.add(component);
@@ -98,6 +104,6 @@ export class ComponentsPanel {
     this.restore_button.disabled = this.removed.size === 0;
     this.status.textContent = is_everything
       ? "Keep at least one component."
-      : count > 0 ? "Orange components are selected." : "Select components in the 3D view or in this list.";
+      : count > 0 ? "Remove deletes whole bodies. Use Faces to paint a surface." : "Select whole bodies here or in the 3D view.";
   }
 }

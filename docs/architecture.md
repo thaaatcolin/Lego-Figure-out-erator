@@ -33,11 +33,10 @@
 
 ## From source surface to cells
 
-- `SurfaceField` finds the space that a person can see. Three voxels per stud measure it.
-- Closed spaces count as solid. A thin plastic box or car body gets a strong wall, not a wall of loose plates.
-- An opening narrower than about one stud does not lead inside. A larger opening, such as a hatch, stays open.
-- The table closes the bottom. The app fills a shell that is open only at the bottom.
-- A wall that is too thin for the coverage threshold still gets a row of cells without gaps.
+- `SurfaceField` samples up to three times per stud on each horizontal axis and once per plate vertically.
+- Vertical rays count signed crossings separately for each body. The union of the resulting intervals gives the solid coverage. A reversed body cannot cancel another body. Explicit surface bodies and unbalanced rays contribute no solid intervals.
+- The exterior flood reaches all six sides, including the underside. It treats enclosed spaces as solid. A recess can remain open from below. Small openings may close at the chosen grid resolution.
+- Thin wall and pinhole repairs use nearby surface coverage. Hollowing preserves the bottom skin.
 - Panels and ribs less than half a stud deep do not change a flat wall. Bricks cannot show them.
 - Only visible surfaces give a cell its colour. A layer below another layer has no effect.
 - The bottom and narrow gaps have less effect than the top and the sides.
@@ -46,7 +45,9 @@
 ## Rules that keep the model buildable
 
 - A joint exists only where a stud meets the bottom of a piece. Two pieces side by side do not hold.
+- With automatic bases enabled, substantial disconnected regions on the ground can share a base. The engine tries short bridges for other nearby bodies and reports any omissions.
 - The engine rebuilds small areas until all pieces form one body. It changes bricks to plates first. It changes colours or adds a support piece only when that fails.
+- After reducing piece count, the engine tries local changes around high-load joints on static builds. It accepts fewer flagged joints only if the model stays connected and its stability score holds or improves. Alternative layouts prioritize connectivity and keeping the original details.
 - A hollow ceiling closes by 2 studs per brick layer, so each brick rests on the layer below.
 - A piece that hangs in the air goes into a sub-assembly with the piece that holds it.
 - Side tiles use brick 22885. Five plates of height equal two studs, so a 2 x 2 tile fits exactly. Each sixth plate ties the wall together.
@@ -87,7 +88,7 @@
 - Duck, House and Heart come from code in `src/core/samples.ts`.
 - The other examples are small mesh files in `src/examples/`. The browser loads one only when a person selects it.
 - Make an example file with `node tools/make_example.mjs <input.step or input.stl> <output.bin>`.
-- Add the file to `model_examples` in `src/ui/main.ts`. Add its button to `index.html`.
+- Set the orientation and initial piece target in `example_settings` in `src/input/load_example.ts`. Add the import to `model_examples` in `src/ui/main.ts` and its button to `index.html`. Optional example palettes apply only to uncolored examples.
 
 ## Locks and color swaps
 
@@ -98,20 +99,17 @@
 
 ## STEP files
 
-- The STEP library gives exact geometry with its CAD faces. It loses the colour of each face, so `step_text.ts` reads the colours from the text of the file.
-- The app gives each body a colour that stands for its number. The library then reports which body each mesh shows.
-- A file can give one copy of a part its own colour. The app keeps the colours of the library for such a file.
-- The library gives linear colours. The app converts them to sRGB.
-- `body_ids` are the solids of the file. Joints use them.
-- `part_ids` divide each solid by appearance. The component list, the removal and the paint use them.
-- The brick engine needs triangles. Each triangle keeps the numbers of its face, part and body.
+- Open CASCADE tessellates the original STEP input. The importer keeps its face ranges, instance and face colours, converting linear RGB to sRGB.
+- `step_text.ts` supplies names, solid or surface classification and missing colours where a body can be identified. A second pass with tagged colours can disambiguate similar bodies. Only the original pass supplies geometry.
+- `body_ids` identify individual bodies for joints and volume filling. The UI assigns `part_ids` to whole bodies for removal and paint. The core can also group by appearance.
+- `face_ids` come from the CAD triangle ranges. Older packed examples lack these ranges, so the reader infers face groups from shared vertex indices.
 - A gray source colour always becomes black, white or a neutral gray.
 
 ## Paint
 
 - `SceneGeometry.paint` holds one catalog colour per triangle. The value -1 keeps the colour of the file.
-- The STEP reader gives each CAD face its own corners. The app uses this to find the faces.
-- Other files have no faces. There, `FaceFinder` joins triangles until the angle between them is too large.
+- `FaceFinder` uses CAD face IDs for single faces when available. Connected surfaces and mesh faces use welded edges, an angle threshold and appearance boundaries.
+- Plane matching checks normals and point offsets. Colour matching compares paint or the vertex and texture colours at triangle centres in OKLab. Both modes can be limited to the clicked body.
 - A painted face wins the cells that it shares with other faces, so an edge has the painted colour.
 - A reduced palette always keeps the painted colours.
 - Paint on finished bricks does not change the layout. A brick changes only if its part exists in that colour.

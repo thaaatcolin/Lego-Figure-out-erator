@@ -237,8 +237,11 @@ export class BrickScene {
     edge_rows.forEach((row, at) => row.setXYZW(slot, rows[4 * at], rows[4 * at + 1], rows[4 * at + 2], rows[4 * at + 3]));
     if (is_new) edge_colours.setXYZ(slot, ...(red > 150 && green < 140 && blue < 140 ? highlight_on_red : highlight_colour));
     else {
-      const shade = 0.299 * red + 0.587 * green + 0.114 * blue < 60 ? 0.42 : 0.1;
-      edge_colours.setXYZ(slot, shade, shade, shade);
+      // Tone outlines to the plastic. Heavy black wires obscure thin trim
+      // when hundreds of studs share a small view.
+      const dark = 0.299 * red + 0.587 * green + 0.114 * blue < 60;
+      const edge = (channel: number) => dark ? 0.16 + channel / 510 : channel / 560;
+      edge_colours.setXYZ(slot, edge(red), edge(green), edge(blue));
     }
   }
 }
@@ -353,8 +356,17 @@ export function orbit_model(camera: OrthographicCamera, { center, radius, width,
 
 /** First view of a finished model. Flat models look best from above. */
 export function overview_direction(model: BrickModel): Vector3 {
-  const is_flat = model.nz * plate_height_mm < 0.15 * Math.max(model.nx, model.ny) * stud_pitch_mm;
-  return is_flat ? new Vector3(0.15, -0.6, 1) : step_direction(0);
+  return overview_for_size([model.nx * stud_pitch_mm, model.ny * stud_pitch_mm, model.nz * plate_height_mm]);
+}
+
+export function overview_for_size([width, depth, height]: number[]): Vector3 {
+  const longest = Math.max(width, depth);
+  if (height < 0.15 * longest) return new Vector3(0, -0.28, 1);
+  // Long vehicles read more clearly from the side, with the wheels in view.
+  if (height < 0.5 * longest && Math.min(width, depth) < 0.62 * longest) {
+    return width > depth ? new Vector3(0.65, -1, 0.46) : new Vector3(1, -0.65, 0.46);
+  }
+  return step_direction(0);
 }
 
 export function step_direction(view: number): Vector3 {

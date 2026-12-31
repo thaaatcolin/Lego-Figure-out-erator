@@ -1,3 +1,5 @@
+import type { SceneGeometry } from "./types";
+
 /**
  * Finds what a person can see of a source model.
  * Thin shells and closed containers become solid here, so the later stages can give them strong walls.
@@ -15,6 +17,7 @@ export type SampleVisitor = (x: number, y: number, z: number, triangle: number, 
 const clear = 0;
 const surface = 1;
 const outside = 2;
+const interior = 3;
 /** Empty voxels around the grid, so that the outside can go around the model. The surface and its neighbours can use two of them. */
 const margin = 4;
 /** The field uses fewer voxels per stud when a model needs more than this. */
@@ -69,7 +72,7 @@ export function sample_surface(points: Float32Array, spacing: number, visit: Sam
 }
 
 /** `line` is the number of the line: first + count * second. */
-export type HitVisitor = (line: number, depth: number, triangle: number, weight_b: number, weight_c: number) => void;
+export type HitVisitor = (line: number, depth: number, triangle: number, weight_b: number, weight_c: number, direction: number) => void;
 
 /**
  * Send straight lines along one axis through a block of cells. Visit each place where a line goes through a triangle.
@@ -93,14 +96,14 @@ export function cast_lines(points: Float32Array, axis: number, counts: [number, 
         const weight_c = ((bu - au) * (v - av) - (u - au) * (bv - av)) / area;
         const weight_a = 1 - weight_b - weight_c;
         if (weight_a < 0 || weight_b < 0 || weight_c < 0) continue;
-        visit(u + lines_u * v, weight_a * points[index + axis] + weight_b * points[index + 3 + axis] + weight_c * points[index + 6 + axis], index / 9, weight_b, weight_c);
+        visit(u + lines_u * v, weight_a * points[index + axis] + weight_b * points[index + 3 + axis] + weight_c * points[index + 6 + axis], index / 9, weight_b, weight_c, Math.sign(area));
       }
     }
   }
 }
 
-/** Numbers per surface voxel: mean point (3), normal (3), area. The area becomes a mark for thin sheets later. */
-const stride = 7;
+/** Mean point (3), normal (3), area or sheet flag, measured solid fraction. */
+const stride = 8;
 
 export class SurfaceField {
   /** Voxels per stud on the two flat axes. A voxel is one plate high, so three per stud give almost a cube. */
@@ -115,16 +118,17 @@ export class SurfaceField {
   private planes = new Float32Array(stride * 4096);
   private plane_count = 0;
 
-  constructor(private readonly points: Float32Array, private readonly size: GridSize) {
+  constructor(private readonly points: Float32Array, private readonly size: GridSize, scene: SceneGeometry) {
     const cells = size.nx * size.ny * size.nz;
     this.per_stud = cells * 9 <= most_voxels ? 3 : cells * 4 <= most_voxels ? 2 : 1;
     this.width = size.nx * this.per_stud + 2 * margin;
     this.depth = size.ny * this.per_stud + 2 * margin;
-    this.height = size.nz + margin;
+    this.height = size.nz + 2 * margin;
     this.steps = [-1, 1, -this.width, this.width, -this.width * this.depth, this.width * this.depth];
     this.state = new Uint8Array(this.width * this.depth * this.height);
     this.numbers = new Int32Array(this.state.length).fill(-1);
     this.mark_surface();
+    this.fill_solids(scene);
     this.flood_outside();
     this.orient_planes();
   }
@@ -141,7 +145,8 @@ export class SurfaceField {
 
   private mark_surface(): void {
     let last = -1;
-    sample_surface(this.points, 0.6 / this.per_stud, (cell_x, cell_y, z, triangle, _b, _c, area) => {
+    sample_surface(this.points, 0.6 / this.per_stud, (cell_x, cell_y, cell_z, triangle, _b, _c, area) => {
+      const z = cell_z + margin;
       const [x, y] = [this.to_voxels(cell_x), this.to_voxels(cell_y)];
       const voxel = this.voxel_at(x, y, z);
       let number = this.numbers[voxel];
@@ -167,6 +172,57 @@ export class SurfaceField {
     });
   }
 
+  /**
+   * Intersect each subcolumn with the individual solids before flooding. Winding is
+   * counted within one body, so overlapping parts add material, even when their
+   * triangle windings differ. An open ray cannot create a column of material.
+   */
+  private fill_solids({ body_ids, body_solids }: SceneGeometry): void {
+    const { nx, ny, nz } = this.size;
+    const n = this.per_stud;
+    const columns = nx * n;
+    const hits: ([number, number, number][] | undefined)[] = new Array(columns * ny * n);
+    cast_lines(this.points, 2, [nx, ny], [n, n], (line, z, triangle, _b, _c, direction) => {
+      const body = body_ids?.[triangle] ?? 0;
+      if (body_solids?.[body] === false) return;
+      (hits[line] ??= []).push([body, z, direction]);
+    });
+    const layer = this.width * this.depth;
+    for (let line = 0; line < hits.length; line++) {
+      const ray = hits[line];
+      if (!ray || ray.length < 2) continue;
+      ray.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      const intervals: [number, number][] = [];
+      for (let at = 0; at < ray.length;) {
+        const body = ray[at][0];
+        const saved = intervals.length;
+        let winding = 0;
+        let start = 0;
+        do {
+          const [, z, direction] = ray[at++];
+          if (!winding) start = z;
+          winding += direction;
+          if (!winding && z > start) intervals.push([start, z]);
+        } while (at < ray.length && ray[at][0] === body);
+        if (winding) intervals.length = saved;
+      }
+      intervals.sort((a, b) => a[0] - b[0]);
+      const base = margin + line % columns + this.width * (margin + Math.floor(line / columns)) + layer * margin;
+      let end = 0;
+      for (const [bottom, top] of intervals) {
+        const low = Math.max(end, bottom);
+        if (top <= low) continue;
+        end = top;
+        for (let z = Math.floor(low); z < top && z < nz; z++) {
+          const voxel = base + z * layer;
+          const fraction = Math.min(z + 1, top) - Math.max(z, low);
+          if (this.state[voxel] === surface) this.planes[this.numbers[voxel] * stride + 7] += fraction;
+          else if (fraction >= 0.5) this.state[voxel] = interior;
+        }
+      }
+    }
+  }
+
   private for_each_neighbour(voxel: number, visit: (neighbour: number) => void): void {
     const x = voxel % this.width;
     const y = Math.floor(voxel / this.width) % this.depth;
@@ -179,7 +235,7 @@ export class SurfaceField {
   }
 
   /**
-   * Mark the space that a person can see into. The table closes the bottom.
+   * Mark the space reachable from all six sides, including openings underneath.
    * An opening of less than about one stud does not lead inside, because bricks cannot show it.
    */
   private flood_outside(): void {
@@ -188,7 +244,7 @@ export class SurfaceField {
       if (this.per_stud === 1) return true;
       let is_free = true;
       this.for_each_neighbour(voxel, (neighbour) => {
-        if (state[neighbour] === surface) is_free = false;
+        if (state[neighbour] === surface || state[neighbour] === interior) is_free = false;
       });
       return is_free;
     };
@@ -249,12 +305,13 @@ export class SurfaceField {
   private solid_share(voxel: number): number {
     const at = this.numbers[voxel] * stride;
     const { planes } = this;
-    if (planes[at + 6] === 1) return 0.5;
+    const measured = planes[at + 7];
+    if (planes[at + 6] === 1) return Math.max(0.5, measured);
     const spread = Math.abs(planes[at + 3]) + Math.abs(planes[at + 4]) + Math.abs(planes[at + 5]);
     // Nothing outside touches this voxel.
     if (spread === 0) return 1;
     const distance = (0.5 - planes[at]) * planes[at + 3] + (0.5 - planes[at + 1]) * planes[at + 4] + (0.5 - planes[at + 2]) * planes[at + 5];
-    return Math.min(1, Math.max(0, 0.5 - distance / spread));
+    return Math.min(1, Math.max(measured, 0.5 - distance / spread));
   }
 
   /** Solid share of each cell, 0..1. Closed spaces count as solid. */
@@ -265,12 +322,12 @@ export class SurfaceField {
     const share = 1 / (per_stud * per_stud);
     for (let z = 0; z < nz; z++) {
       for (let y = 0; y < ny * per_stud; y++) {
-        const row = margin + this.width * (y + margin + this.depth * z);
+        const row = margin + this.width * (y + margin + this.depth * (z + margin));
         const cell_row = nx * (Math.floor(y / per_stud) + ny * z);
         for (let x = 0; x < nx * per_stud; x++) {
           const state = this.state[row + x];
           if (state === outside) continue;
-          result[cell_row + Math.floor(x / per_stud)] += share * (state === clear ? 1 : this.solid_share(row + x));
+          result[cell_row + Math.floor(x / per_stud)] += share * (state === surface ? this.solid_share(row + x) : 1);
         }
       }
     }
@@ -279,6 +336,6 @@ export class SurfaceField {
 
   /** True when a person can look into this place. The values are in cells. */
   is_outside(x: number, y: number, z: number): boolean {
-    return this.state[this.voxel_at(this.to_voxels(x), this.to_voxels(y), z)] === outside;
+    return this.state[this.voxel_at(this.to_voxels(x), this.to_voxels(y), z + margin)] === outside;
   }
 }

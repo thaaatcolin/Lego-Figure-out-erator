@@ -114,7 +114,7 @@ export function sample_heart(): RasterImage {
   const data = new Uint8ClampedArray(size * size * 4);
   for (let row = 0; row < size; row++) {
     for (let column = 0; column < size; column++) {
-      const x = (column / size - 0.5) * 2.6;
+      const x = ((column + 0.5) / size - 0.5) * 2.6;
       const y = (0.49 - row / size) * 2.6;
       const value = (x * x + y * y - 1) ** 3 - x * x * y * y * y;
       if (value > 0) continue;

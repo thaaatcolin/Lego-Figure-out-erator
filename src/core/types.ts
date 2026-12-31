@@ -25,6 +25,8 @@ export interface SceneGeometry {
   body_ids?: Uint16Array;
   /** Name per body. Names can repeat. */
   body_names?: string[];
+  /** STEP explicitly distinguishes filled solids from surface bodies. Undefined entries are inferred from the mesh. */
+  body_solids?: (boolean | undefined)[];
   /** Part number per triangle. A body with several appearances has one part for each of them. */
   part_ids?: Uint16Array;
   part_names?: string[];

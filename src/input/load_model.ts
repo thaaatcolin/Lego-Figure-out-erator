@@ -1,6 +1,5 @@
 import { Color, SRGBColorSpace, TextureLoader, Vector3 } from "three";
 import type { BufferGeometry, Material, Mesh, MeshStandardMaterial, Object3D } from "three";
-import { NumberGroups } from "../core/faces";
 import { import_step, name_bodies } from "./step_text";
 import type { StepMesh, StepNode } from "./step_text";
 import type { Axis, JointDefinition, RasterImage, SceneGeometry } from "../core/types";
@@ -87,7 +86,7 @@ export async function load_model(name: string, content: ArrayBuffer): Promise<Lo
     }
     case "obj": {
       const { OBJLoader } = await import("three/examples/jsm/loaders/OBJLoader.js");
-      return { scene: from_object(new OBJLoader().parse(new TextDecoder().decode(content))), up: "y" };
+      return { scene: from_object(new OBJLoader().parse(new TextDecoder().decode(content)), false), up: "y" };
     }
     case "glb":
     case "gltf": {
@@ -99,7 +98,7 @@ export async function load_model(name: string, content: ArrayBuffer): Promise<Lo
         return { name: "image_element_textures" };
       });
       try {
-        return { scene: from_object((await loader.parseAsync(content, "")).scene), up: "y" };
+        return { scene: from_object((await loader.parseAsync(content, "")).scene, true), up: "y" };
       } catch (error) {
         const message = String(error);
         if (/draco|meshopt|ktx2/i.test(message)) throw new Error("This GLB file is compressed. Export it again without Draco, Meshopt or KTX2 compression.");
@@ -125,42 +124,60 @@ async function load_step(content: ArrayBuffer): Promise<SceneGeometry> {
 export function from_step_meshes(meshes: StepMesh[], root: StepNode = { name: "", meshes: [], children: [] }, colour_names: Record<string, string> = {}): SceneGeometry {
   const collector = new SceneCollector();
   const names = name_bodies(meshes, root);
+  const solids: SceneGeometry["body_solids"] = [];
+  const bodies: string[] = [];
   let first_face = 0;
   for (const [number, mesh] of meshes.entries()) {
+    if (mesh.index.array.length === 0) continue;
     collector.start_body(names[number]);
-    const face_colours = new Map<number, [number, number, number]>();
-    for (const face of mesh.brep_faces ?? []) {
-      if (face.color) for (let triangle = face.first; triangle <= face.last; triangle++) face_colours.set(triangle, face.color);
+    bodies.push(names[number]);
+    solids.push(mesh.solid);
+    const faces = mesh.brep_faces ?? [];
+    const ranges = new Int32Array(mesh.index.array.length / 3).fill(-1);
+    for (const [id, face] of faces.entries()) {
+      if (face.first < 0 || face.last < face.first || face.last >= ranges.length) continue;
+      ranges.fill(id, face.first, face.last + 1);
+      if (face.color) collector.mark_coloured();
     }
-    if (mesh.color || face_colours.size > 0) collector.mark_coloured();
+    if (mesh.color) collector.mark_coloured();
     const { array } = mesh.attributes.position;
-    // The STEP reader gives each face its own corners, so triangles with a common corner are one face.
-    const faces = new NumberGroups(array.length / 3);
-    mesh.index.array.forEach((vertex, index, all) => faces.join(vertex, all[index - (index % 3)]));
     for (let index = 0; index < mesh.index.array.length; index += 3) {
-      const [red, green, blue] = (face_colours.get(index / 3) ?? mesh.color ?? [0.63, 0.65, 0.66]).map((value) => Math.round(value * 255));
+      const face = ranges[index / 3];
+      const [red, green, blue] = (faces[face]?.color ?? mesh.color ?? [0.63, 0.65, 0.66]).map((value) => Math.round(value * 255));
       for (let corner = 0; corner < 3; corner++) {
         const vertex = 3 * mesh.index.array[index + corner];
         collector.add_corner(array[vertex], array[vertex + 1], array[vertex + 2], red, green, blue);
       }
-      collector.close_triangle(-1, first_face + faces.find(mesh.index.array[index]));
+      // Topological faces can share vertices. Only OCCT's triangle ranges define the face.
+      collector.close_triangle(-1, first_face + (face >= 0 ? face : faces.length + index / 3));
     }
-    first_face += array.length / 3;
+    first_face += faces.length + ranges.length;
   }
-  return { ...collector.build(), colour_names, ...(meshes.length === 1 && names[0] ? { body_names: names } : {}) };
+  const scene = collector.build();
+  if (!meshes.some((mesh) => mesh.brep_faces?.length)) delete scene.face_ids;
+  return { ...scene, colour_names, body_names: bodies, body_solids: solids, body_ids: scene.body_ids ?? new Uint16Array(scene.positions.length / 9) };
 }
 
 function from_geometry(geometry: BufferGeometry): SceneGeometry {
   const collector = new SceneCollector();
   const position = geometry.getAttribute("position");
+  const rgb = geometry.getAttribute("color");
+  const colour = new Color();
+  if (rgb) collector.mark_coloured();
+  const groups = geometry.groups.filter(({ count }) => count > 0);
+  let group = 0;
   for (let index = 0; index + 2 < position.count; index += 3) {
-    for (let corner = 0; corner < 3; corner++) collector.add_corner(position.getX(index + corner), position.getY(index + corner), position.getZ(index + corner), 160, 165, 169);
+    if (groups.length > 1 && index === groups[group]?.start) collector.start_body(`Solid ${++group}`);
+    for (let at = index; at < index + 3; at++) {
+      const hex = rgb ? colour.setRGB(rgb.getX(at), rgb.getY(at), rgb.getZ(at)).getHex(SRGBColorSpace) : 0xa0a5a9;
+      collector.add_corner(position.getX(at), position.getY(at), position.getZ(at), hex >> 16, (hex >> 8) & 255, hex & 255);
+    }
     collector.close_triangle(-1);
   }
   return collector.build();
 }
 
-function from_object(root: Object3D): SceneGeometry {
+function from_object(root: Object3D, gltf: boolean): SceneGeometry {
   const collector = new SceneCollector();
   const texture_ids = new Map<unknown, number>();
   root.updateMatrixWorld(true);
@@ -190,7 +207,7 @@ function from_object(root: Object3D): SceneGeometry {
       }
       const base = material?.color ?? new Color(1, 1, 1);
       // A plain white material is the default of files without colour.
-      if (base.getHex(SRGBColorSpace) !== 0xffffff) collector.mark_coloured();
+      if (gltf || base.getHex(SRGBColorSpace) !== 0xffffff) collector.mark_coloured();
       const end = Math.min(count, group.start + group.count);
       for (let start = group.start; start + 2 < end; start += 3) {
         for (const corner of is_mirrored ? [0, 2, 1] : [0, 1, 2]) {

@@ -2,7 +2,7 @@ import { build_rig } from "./articulate";
 import type { FixedPiece, RiggedGrid } from "./articulate";
 import { brick_colours, colours, common_colours } from "./catalog";
 import { apply_palette, choose_reduced_palette, ColourMatcher, count_colours } from "./colour_match";
-import { reduce_pieces, repair_connections } from "./connect";
+import { reduce_pieces, reinforce_weak_joints, repair_connections } from "./connect";
 import { pick_triangles } from "./components";
 import { bom_cost, make_bom } from "./exports";
 import { crop_to_content, image_to_grid, remove_background } from "./image_volume";
@@ -45,7 +45,7 @@ export const default_parameters: DesignParameters = {
   use_side_studs: false,
   colour_mode: "full",
   colour_count: 6,
-  base_colour: colour_named("Red"),
+  base_colour: colour_named("Light Bluish Gray"),
   colour_swaps: [],
   joints: [],
   hollow: true,
@@ -243,7 +243,14 @@ function make_scene_shape(source: SceneGeometry, parameters: DesignParameters, v
       const is_too_heavy = parameters.joints.length > 0 && Math.max(...extents_mm) > largest_moving_mm + 1;
       const { definitions, scenes, notes: joint_notes } = split_scene(scene, is_too_heavy ? { ...parameters, joints: [] } : parameters);
       if (is_too_heavy) joint_notes.push("Moving joints work up to 24 inches. In a larger model, one pin cannot carry the parts, so this model is rigid.");
-      const scales = extents_mm.map((extent, axis) => (bounds.size[axis] > 0 ? extent / bounds.size[axis] : 1)) as [number, number, number];
+      // The finished bounds already round to whole studs and plates. Fit the
+      // source to those same bounds so subcell offsets don't clip either side.
+      const scales = extents_mm.map((extent, axis) => {
+        if (!bounds.size[axis]) return 1;
+        const pitch = axis === 2 ? plate_height_mm * vertical_step : stud_pitch_mm;
+        const fitted = extent < pitch ? extent : Math.round(extent / pitch) * pitch;
+        return fitted / bounds.size[axis];
+      }) as [number, number, number];
       const results = scenes.map((group_scene) => voxelize(group_scene, bounds, scales, parameters.piece_style, matcher, base_colour));
       const notes = [...joint_notes, ...paint_notes];
       const grids = results.map(({ grid }) => grid);
@@ -283,7 +290,7 @@ function split_scene(scene: SceneGeometry, parameters: DesignParameters): { defi
   definitions.forEach(({ parent }, index) => {
     if (parent >= index) throw new Error("A joint must come after the joint that carries it.");
   });
-  return { definitions, scenes: [triangles[0], ...kept.map((index) => triangles[index + 1])].map((list) => ({ ...pick_triangles(scene, list), body_ids: undefined })), notes: [] };
+  return { definitions, scenes: [triangles[0], ...kept.map((index) => triangles[index + 1])].map((list) => pick_triangles(scene, list)), notes: [] };
 }
 
 /** Changes from the design colours to the colours that a person chose. */
@@ -348,7 +355,8 @@ function protect_locked_edges(prepared: PreparedGrid, locked: boolean[]): Prepar
 
 function prepare_grid(raw: VoxelGrid, parameters: DesignParameters, vertical_step: number, is_flat: boolean, notes: string[], changes: ColourChanges): PreparedGrid {
   let grid = trim_grid(raw, vertical_step);
-  const { bridged, dropped } = join_loose_bodies(grid, vertical_step);
+  const allow_base = !is_flat && parameters.base_plate !== "never";
+  const { bridged, dropped, needs_base } = join_loose_bodies(grid, vertical_step, allow_base);
   if (bridged > 0) notes.push(`${bridged} separate ${bridged === 1 ? "body" : "bodies"} did not touch the model. The app added bridges.`);
   if (dropped > 0) notes.push(`${dropped} small or distant ${dropped === 1 ? "part" : "parts"} of the shape could not connect and ${dropped === 1 ? "was" : "were"} left out.`);
   grid = trim_grid(grid, vertical_step);
@@ -357,7 +365,7 @@ function prepare_grid(raw: VoxelGrid, parameters: DesignParameters, vertical_ste
 
   let band_origin = 0;
   let base_plates = 0;
-  let base_area = parameters.base_plate === "never" || is_flat ? undefined : base_rectangle(grid, parameters.base_plate === "always");
+  let base_area = allow_base ? base_rectangle(grid, needs_base || parameters.base_plate === "always") : undefined;
   const thickness = parameters.piece_style === "bricks" ? 6 : 2;
   if (parameters.use_tiles && !is_flat) {
     // Tiles must not make a locked height larger.
@@ -369,7 +377,8 @@ function prepare_grid(raw: VoxelGrid, parameters: DesignParameters, vertical_ste
     grid = add_base(grid, base_area, thickness, changes.apply(base_plate_colour));
     band_origin = thickness % 3;
     base_plates = thickness;
-    if (parameters.base_plate === "auto") notes.push("The shape could tip over, so the app added a base.");
+    if (needs_base) notes.push("A shared base holds the separate bodies in their original positions.");
+    else if (parameters.base_plate === "auto") notes.push("The shape could tip over, so the app added a base.");
   } else if (is_flat) {
     band_origin = parameters.piece_style === "bricks" ? 0 : 2;
   }
@@ -536,20 +545,37 @@ function search_size(build_grid: GridBuilder, parameters: DesignParameters, on_p
   return best_size;
 }
 
+interface Candidate {
+  result: GenerationResult;
+  removed_pieces: number;
+}
+
+function better_layout(candidate: Candidate, best: Candidate): boolean {
+  const current = candidate.result.stability;
+  const prior = best.result.stability;
+  if (current.connected !== prior.connected) return current.connected;
+  if (candidate.removed_pieces !== best.removed_pieces) return candidate.removed_pieces < best.removed_pieces;
+  if (current.score !== prior.score) return current.score > prior.score;
+  return current.piece_count < prior.piece_count;
+}
+
 function build_model(prepared: PreparedGrid, parameters: DesignParameters, on_progress: ProgressCallback): GenerationResult {
   const attempts = parameters.stability === "strong" ? 3 : 1;
-  // Another layout often joins a model that has a loose area.
-  const most_attempts = 4;
-  let best: GenerationResult | undefined;
-  for (let attempt = 0; attempt < attempts || (attempt < most_attempts && !best!.stability.connected); attempt++) {
-    const start = 0.4 + (0.55 * Math.min(attempt, attempts - 1)) / attempts;
-    const candidate = build_once(prepared, parameters, parameters.seed + 1000 * attempt, (stage, fraction) => on_progress(stage, start + (0.55 * fraction) / attempts));
-    const is_better =
-      !best || candidate.stability.score > best.stability.score ||
-      (candidate.stability.score === best.stability.score && candidate.stability.piece_count < best.stability.piece_count);
-    if (is_better) best = candidate;
+  // A layout can appear connected only because a detail was removed. Try
+  // another bond pattern before accepting lost pieces or overloaded joints.
+  let best: Candidate | undefined;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt >= attempts && best?.result.stability.connected && !best.removed_pieces) {
+      if (attempt >= 3 || !best.result.stability.weak_joints.length) break;
+    }
+    const report = (stage: string, fraction: number) => {
+      if (attempt < attempts) on_progress(stage, 0.4 + 0.55 * (attempt + fraction) / attempts);
+      else on_progress("Trying another brick layout", 0.95);
+    };
+    const candidate = build_once(prepared, parameters, parameters.seed + 1000 * attempt, report);
+    if (!best || better_layout(candidate, best)) best = candidate;
   }
-  return best!;
+  return best!.result;
 }
 
 /** A layout for one group that already holds its joint parts. */
@@ -567,7 +593,7 @@ function start_layout(prepared: PreparedGrid, group: number, parameters: DesignP
   return { layout, fixed_ids };
 }
 
-function build_once(prepared: PreparedGrid, parameters: DesignParameters, seed: number, on_progress: ProgressCallback): GenerationResult {
+function build_once(prepared: PreparedGrid, parameters: DesignParameters, seed: number, on_progress: ProgressCallback): Candidate {
   const random = make_random(seed);
   const notes = [...prepared.notes];
   let [added_supports, removed_pieces] = [0, 0];
@@ -586,7 +612,10 @@ function build_once(prepared: PreparedGrid, parameters: DesignParameters, seed: 
     added_supports += repair.added_supports;
     removed_pieces += repair.removed_pieces;
     report("Removing extra pieces", 0.6);
-    if (repair.joined) reduce_pieces(layout, random, Math.min(3 * effort, Math.max(1500, Math.min(30000, Math.ceil(effort / 2)))), (fraction) => report("Removing extra pieces", 0.6 + 0.4 * fraction));
+    if (repair.joined) {
+      reduce_pieces(layout, random, Math.min(3 * effort, Math.max(1500, Math.min(30000, Math.ceil(effort / 2)))), (fraction) => report("Removing extra pieces", 0.6 + 0.4 * fraction));
+      if (group_count === 1 && !prepared.joints.length) reinforce_weak_joints(layout, random);
+    }
     const new_ids = new Map<number, number>();
     layout.pieces.forEach((piece, id) => {
       if (piece) new_ids.set(id, pieces.length + new_ids.size);
@@ -618,11 +647,12 @@ function build_once(prepared: PreparedGrid, parameters: DesignParameters, seed: 
   on_progress("Planning the building steps", 0.9);
   const root = plan_steps(model, links, parameters.pieces_per_step);
   const bom = make_bom(model.pieces);
-  return {
+  const result = {
     model, root, bom, stability, cost: bom_cost(bom), notes,
     size_mm: outer_size(model),
     palette: make_palette(model, prepared.changes),
   };
+  return { result, removed_pieces };
 }
 
 /** The design colours that a person can change, with the most used one first. */

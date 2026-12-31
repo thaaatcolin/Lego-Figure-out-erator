@@ -53,6 +53,11 @@
           <button type="button" id="turn_source">Turn 90°</button>
         </div>
         <label class="field" id="base_colour_field">Brick color<select id="base_colour"></select></label>
+        <div id="example_colours" hidden>
+          <label class="check"><input type="checkbox" id="use_example_colours" checked>Use suggested example colors</label>
+          <p class="hint">This example file has no color data. Turn this off to choose a single base color.</p>
+        </div>
+        <p class="hint" id="example_detail" hidden></p>
       </div>
     </section>
     <section id="components_section" hidden>
@@ -64,11 +69,24 @@
         <label><input type="radio" name="select_mode" value="components" checked>Components</label>
         <label><input type="radio" name="select_mode" value="faces">Faces</label>
       </fieldset>
+      <div id="face_options" hidden>
+        <label class="field">Select faces by
+          <select id="face_match">
+            <option value="single">One face</option>
+            <option value="smooth">Connected surface</option>
+            <option value="plane">Same plane</option>
+            <option value="colour">Same or similar color</option>
+          </select>
+        </label>
+        <label class="field" id="face_tolerance_field" hidden><span>Color tolerance <output id="face_tolerance_value"></output></span><input type="range" id="face_tolerance" min="0" max="20" step="1" value="3"></label>
+        <label class="check" id="face_scope_field" hidden><input type="checkbox" id="face_scope">Only within the clicked body</label>
+      </div>
       <label class="field" id="face_angle_field" hidden><span>A face ends at an edge sharper than <output id="face_angle_value"></output></span><input type="range" id="face_angle" min="1" max="60" step="1" value="25"></label>
       <p class="hint" id="paint_status" role="status"></p>
       <div id="paint_picker"></div>
       <button type="button" id="use_source_colour">Use the source color</button>
       <ul id="painted" aria-label="Chosen colors"></ul>
+      <button type="button" id="clear_face_selection" hidden>Clear selection</button>
       <div class="row"><button type="button" id="clear_paint">Remove all paint</button><button type="button" id="undo_paint">Undo</button></div>
     </section>
     <section id="bricks_section" hidden>
@@ -140,7 +158,7 @@
         <label><input type="radio" name="stability" value="balanced">Balanced</label>
         <label><input type="radio" name="stability" value="strong">Strongest</label>
       </fieldset>
-      <label class="field">Base<select id="base_plate"><option value="auto">Add when it could tip over</option><option value="always">Always</option><option value="never">Never</option></select></label>
+      <label class="field">Base<select id="base_plate"><option value="auto">Auto for balance or separate bodies</option><option value="always">Always</option><option value="never">Never</option></select></label>
       <label class="field">Pieces per step (0 = automatic)<input type="number" id="pieces_per_step" min="0" max="50" step="1"></label>
       <div class="row"><button type="button" id="another_layout">Try another layout</button><button type="button" id="reset_controls">Reset</button></div>
     </section>

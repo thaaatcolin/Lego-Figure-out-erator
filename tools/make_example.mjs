@@ -52,13 +52,13 @@ const largest = all.reduce((most, value) => Math.max(most, Math.abs(value)), 0);
 const step = largest / 32000;
 const indices = [];
 const triangle_colours = [];
-const bodies = meshes.map(({ name, color, index, attributes, brep_faces }) => {
+const bodies = meshes.map(({ name, color, index, attributes, brep_faces, solid }) => {
   const first = triangle_colours.length;
   const faces = new Uint8Array(index.array.length / 3).fill(colour_index(color));
   for (const face of brep_faces ?? []) if (face.color) faces.fill(colour_index(face.color), face.first, face.last + 1);
   for (const value of index.array) indices.push(value);
   for (const value of faces) triangle_colours.push(value);
-  return { name, vertices: attributes.position.array.length / 3, triangles: triangle_colours.length - first };
+  return { name, solid, faces: brep_faces?.map(({first, last}) => [first, last]), vertices: attributes.position.array.length / 3, triangles: triangle_colours.length - first };
 });
 const strip = ({ name, meshes: own, children }) => ({ name, meshes: own, children: children.map(strip) });
 const header = Buffer.from(JSON.stringify({ step, palette: palette.map((key) => (key ? key.split(",").map(Number) : null)), bodies, root: strip(root), colour_names }));

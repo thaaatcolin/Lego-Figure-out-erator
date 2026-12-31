@@ -39,6 +39,10 @@ The app runs fully in your browser. Your files stay on your computer.
 
 Eight examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunner, Coleman cooler and Greenmade 27G box.
 
+The five imported examples start at 1,000 to 2,720 pieces for detail when you use the default piece target. Enter your own target under **Size and budget** to override it. The Waverunner and Greenmade files contain no colors. Turn off **Use suggested example colors** to choose a single brick color for either one.
+
+The app fits the shape to a grid one stud wide and one plate high. Increase the target if small features disappear. The automatic base can hold separate bodies that stand on the same surface. Check the notes below the model for added supports, omitted pieces and stability estimates before ordering parts.
+
 | Source | Brick model |
 |---|---|
 | ![The Source view with the duck example before generation](docs/images/source.png) | ![The duck as a brick model](docs/images/brick-model.png) |
@@ -49,8 +53,7 @@ Eight examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunn
 2. Select a component in the picture or in the list.
 3. Select **Remove**. Select **Restore** to bring a component back.
 
-A file without separate bodies is divided where its surfaces do not touch.
-A body with several appearances is divided by appearance, for example into glass, steel and trim.
+Each imported body stays together even if it has several colors. For files without body information, the app finds separate components where surfaces do not touch. To change just the glass or trim on a body, select faces under **Paint the source**.
 
 ![The house example with its chimney selected in the component list](docs/images/components.png)
 
@@ -62,8 +65,14 @@ A body with several appearances is divided by appearance, for example into glass
 4. Click one or more of them in the picture.
 5. Select a color.
 
-A STEP file has exact faces. In an STL, OBJ or GLB file, a face ends at a sharp edge.
-Move the slider to change how sharp that edge must be.
+In **Faces**, choose how a click extends the selection.
+
+- **One face** follows a STEP face when available. For meshes, adjust the edge angle to separate nearby faces.
+- **Connected surface** follows neighboring patches until a sharp edge, body boundary or change of source appearance.
+- **Same plane** selects flat areas on the same plane, even across a gap.
+- **Same or similar color** selects faces by color. Set the tolerance to zero for an exact color match.
+
+For plane or color matches, check **Only within the clicked body** to leave the other bodies alone.
 
 ![The house source with a green roof face and an orange selected wall](docs/images/paint-source.png)
 

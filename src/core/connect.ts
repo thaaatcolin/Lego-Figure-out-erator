@@ -1,6 +1,7 @@
 import { find_part, is_available, parts } from "./catalog";
 import { has_stud, has_tube, Layout } from "./layout";
 import type { Random } from "./random";
+import { analyse_stability, build_joints } from "./stability";
 import { empty_cell } from "./types";
 import type { Piece } from "./types";
 
@@ -256,6 +257,11 @@ export function repair_connections(layout: Layout, random: Random, max_rounds: n
     const contact = contacts[Math.floor(random() * contacts.length)];
     const pressure = failures / Math.max(12, Math.min(groups.count, 12) * 4);
     if (pressure > 3) {
+      if (failures % 12 === 0 && extend_plate(layout, contacts, groups, random, loose)) {
+        result.added_supports++;
+        failures = 0;
+        continue;
+      }
       const support = add_support(layout, contacts, groups);
       if (support !== undefined) {
         result.added_supports++;
@@ -301,6 +307,53 @@ function clear_cells(layout: Layout, piece: Piece): void {
 }
 
 const contact_limit = 40;
+
+/** Tie a detail into an existing wall by extending a plate beneath or above it.
+ * Only extend into a cell crossed by the source. Roll back if the split
+ * disconnects another part of the wall or doesn't join the detail. */
+function extend_plate(layout: Layout, contacts: Contact[], groups: PieceGroups, random: Random, loose: number[]): boolean {
+  if (layout.options.style === "bricks") return false;
+  const part = find_part("plate", 2, 1);
+  for (const [x, y, z] of contacts) {
+    const id = layout.owner_at(x, y, z);
+    const detail = layout.pieces[id]!;
+    const below = detail.z - 1;
+    for (const base of [below, detail.z + detail.size_z]) {
+      if (base === below ? !has_tube(detail, x, y) : !has_stud(detail, x, y)) continue;
+      const cell = layout.index_of(x, y, base);
+      if (cell < 0 || !layout.grid.coverage[cell] || layout.is_reserved(x, y, base) || layout.cells[cell] !== empty_cell || layout.owner[cell] >= 0) continue;
+      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+        const anchor = layout.owner_at(x + dx, y + dy, base);
+        if (anchor < 0 || groups.group_of(anchor) === groups.group_of(id) || layout.locked.has(anchor)) continue;
+        const piece = layout.pieces[anchor]!;
+        if (!["brick", "plate"].includes(parts[piece.part].kind) || !is_available(part, piece.colour)) continue;
+        const touched = new Set<number>();
+        layout.for_each_joined(anchor, (other) => touched.add(other));
+        layout.remove(anchor);
+        layout.cells[cell] = piece.colour;
+        const bridge = layout.add({
+          part, colour: piece.colour, x: x + Math.min(0, dx), y: y + Math.min(0, dy), z: base,
+          size_x: 1 + Math.abs(dx), size_y: 1 + Math.abs(dy), size_z: 1, mounted_on: -1, facing: 0, group: 0,
+        });
+        const added = [bridge, ...layout.fill(
+          [piece.x, piece.y, piece.z],
+          [piece.x + piece.size_x - 1, piece.y + piece.size_y - 1, piece.z + piece.size_z - 1],
+          random, { noise: 0, plates_only: true },
+        )];
+        const comparison = groups.compare([anchor], touched, added);
+        if (comparison && comparison.change < 0) {
+          comparison.commit();
+          loose.push(...added, ...groups.take_split());
+          return true;
+        }
+        for (const added_id of added) layout.remove(added_id);
+        layout.cells[cell] = empty_cell;
+        layout.put_back(anchor, piece);
+      }
+    }
+  }
+  return false;
+}
 
 /** Cells of loose pieces that touch a piece from another group. Drops some entries from `loose` that are no longer loose. */
 function find_contacts(layout: Layout, groups: PieceGroups, loose: number[], random: Random): Contact[] {
@@ -469,6 +522,39 @@ export function reduce_pieces(layout: Layout, random: Random, rounds: number, on
     rebuild_area(layout, [piece.x, piece.y, piece.z], groups, random, {
       radius: 2 + Math.floor(random() * 3), plates_only: false, ignore_colour: false, release_special: false,
       accept: (group_change, piece_change) => group_change <= 0 && piece_change <= 0,
+    });
+  }
+}
+
+/** Try a different bond around overloaded connections without changing the
+ * occupied cells or their colors. Mounted parts and rigs need their own IDs. */
+export function reinforce_weak_joints(layout: Layout, random: Random): void {
+  const { nx, ny, nz, pieces } = layout;
+  if (!pieces.length || layout.mounts.size || layout.locked.size) return;
+  // A load check visits the whole model. Bound the total work on large builds.
+  const rounds = Math.min(48, Math.floor(150_000 / pieces.length));
+  if (!rounds) return;
+  const measure = () => {
+    const model = { nx, ny, nz, pieces: pieces.filter((piece): piece is Piece => piece !== null), joints: [] };
+    const report = analyse_stability(model, build_joints(model));
+    return { pieces: model.pieces, report };
+  };
+  let current = measure();
+  if (!current.report.connected || !current.report.weak_joints.length) return;
+  const groups = new PieceGroups(layout);
+  for (let round = 0; round < rounds && current.report.weak_joints.length; round++) {
+    const weak = current.report.weak_joints;
+    const [a, b] = weak[round % weak.length].map((id) => current.pieces[id]);
+    const overlap: Contact = [Math.max(a.x, b.x), Math.max(a.y, b.y), Math.max(a.z, b.z) - (random() < 0.5 ? 1 : 0)];
+    rebuild_area(layout, overlap, groups, random, {
+      radius: 1 + Math.floor(random() * 3), plates_only: false, ignore_colour: false, release_special: false,
+      accept(change, extra) {
+        if (change !== 0 || extra > 6) return false;
+        const candidate = measure();
+        if (!candidate.report.connected || candidate.report.weak_joints.length >= weak.length || candidate.report.score < current.report.score) return false;
+        current = candidate;
+        return true;
+      },
     });
   }
 }

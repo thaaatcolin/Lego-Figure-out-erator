@@ -1,6 +1,6 @@
 /**
  * Reads names and colours straight from the text of a STEP file.
- * The STEP library gives exact geometry, but it loses the colour of each face and the names of the bodies.
+ * Supplements the tessellated model when the STEP reader omits names or colours.
  */
 
 export interface StepColour {
@@ -15,6 +15,7 @@ export interface StepBody {
   /** Name of the product that holds the body. */
   product: string;
   name: string;
+  solid: boolean;
   colour: StepColour | undefined;
   /** One entry per face, in file order. Without a face colour, the entry holds the body colour. */
   faces: (StepColour | undefined)[];
@@ -142,7 +143,7 @@ export function read_step_text(content: Uint8Array): StepText {
       }
     };
     for (const shell of references(entity.text)) visit(shell, colour);
-    return { product: holder?.product ?? "", name: strings(entity.text)[0] ?? "", colour, faces };
+    return { product: holder?.product ?? "", name: strings(entity.text)[0] ?? "", solid: entity.type !== "SHELL_BASED_SURFACE_MODEL", colour, faces };
   });
   // An assembly can give one copy of a part its own colour. Only the library can read those, so its colours must stay.
   const can_tag = !has_overrides && context !== undefined && bodies.length > 0 && bodies.length <= tag_levels ** 3;
@@ -158,7 +159,7 @@ function make_colour_finder(entities: Map<number, Entity>): (ids: number[]) => S
     let colour: StepColour | undefined;
     if (entity && colour_types.has(entity.type)) {
       const name = strings(entity.text)[0] ?? "";
-      const values = without_strings(entity.text).match(/-?\d+\.?\d*(?:E[-+]?\d+)?/gi)?.map(Number) ?? [];
+      const values = without_strings(entity.text).match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:E[-+]?\d+)?/gi)?.map(Number) ?? [];
       const rgb = entity.type === "COLOUR_RGB" && values.length >= 3 ? values.slice(-3).map((value) => Math.min(1, Math.max(0, value))) as StepColour["rgb"] : named_colours[name.toLowerCase()];
       if (rgb) colour = { rgb, name: /^(none|colou?r|\d*)$/i.test(name) || /^custom\b/i.test(name) ? "" : name };
     } else if (entity && style_types.has(entity.type)) colour = find_first(references(entity.text));
@@ -259,6 +260,7 @@ export interface StepNode {
 
 export interface StepMesh {
   name?: string;
+  solid?: boolean;
   color?: [number, number, number];
   attributes: { position: { array: number[] } };
   index: { array: number[] };
@@ -282,23 +284,35 @@ export const colour_key = (rgb: number[]) => rgb.map((value) => Math.round(value
 /** Read a STEP file with its bodies, faces, names and appearances. */
 export function import_step(reader: StepReader, content: Uint8Array, settings: Record<string, unknown>): StepScene {
   const { bodies, tagged } = read_step_text(content);
-  const result = reader.ReadStepFile(tagged ?? content, settings);
+  // Always keep the original OCCT geometry, instance colors and face colors. The optional
+  // tagged read only disambiguates bodies that have the same name and face count.
+  const result = reader.ReadStepFile(content, settings);
   if (!result.success) throw new Error("The STEP file could not be read.");
   const names = name_bodies(result.meshes, result.root);
   const colour_names: Record<string, string> = {};
-  const uses = new Map<number, number>();
+  const by_count = new Map<number, StepBody[]>();
+  for (const body of bodies) {
+    const count = body.faces.length;
+    if (!by_count.has(count)) by_count.set(count, []);
+    by_count.get(count)!.push(body);
+  }
+  let ids: StepMesh[] | undefined;
+  const srgb = (linear: StepColour["rgb"]) => linear.map(linear_to_srgb) as StepColour["rgb"];
   const meshes = result.meshes.map((mesh, index): StepMesh => {
     const faces = mesh.brep_faces ?? [];
-    const body = find_body(mesh, faces.length);
-    const own_colour = mesh.color && !tagged ? (mesh.color.map(linear_to_srgb) as StepColour["rgb"]) : undefined;
-    if (!body) return { ...mesh, name: names[index], color: own_colour, brep_faces: faces.map((face) => ({ ...face, color: null })) };
-    const is_mixed = new Set(body.faces.map((colour) => colour && colour_key(colour.rgb))).size > 1;
-    for (const colour of [body.colour, ...body.faces]) if (colour?.name) colour_names[colour_key(colour.rgb)] ??= colour.name;
+    const body = find_body(mesh, index, faces.length);
+    const own_colour = mesh.color && srgb(mesh.color);
+    const is_mixed = body && new Set(body.faces.map((colour) => colour && colour_key(colour.rgb))).size > 1;
+    if (body) for (const colour of [body.colour, ...body.faces]) if (colour?.name) colour_names[colour_key(colour.rgb)] ??= colour.name;
     return {
       ...mesh,
-      name: tagged ? full_name(body) : names[index],
-      color: own_colour ?? body.colour?.rgb,
-      brep_faces: faces.map((face, at) => ({ ...face, color: own_colour && !is_mixed ? null : (body.faces[at]?.rgb ?? null) })),
+      name: body && (body.name || body.product) && tagged ? full_name(body) : names[index],
+      solid: body?.solid,
+      color: own_colour ?? body?.colour?.rgb,
+      brep_faces: faces.map((face, at) => ({
+        ...face,
+        color: face.color ? srgb(face.color) : own_colour && !is_mixed ? null : (body?.faces[at]?.rgb ?? null),
+      })),
     };
   });
   return { meshes, root: { name: "", meshes: [], children: [] }, colour_names };
@@ -308,14 +322,24 @@ export function import_step(reader: StepReader, content: Uint8Array, settings: R
     return (is_shared && name && name !== product ? `${product} / ${name}` : product || name) || "Body";
   }
 
-  /** The library reports no tag for bodies that share one part. Then the number of faces identifies the body. */
-  function find_body(mesh: StepMesh, face_count: number): StepBody | undefined {
-    const tag = tagged && mesh.color ? bodies[body_of_tag(mesh.color)] : undefined;
-    if (tag?.faces.length === face_count) return tag;
-    const same = bodies.filter(({ faces }) => faces.length === face_count);
-    const used = uses.get(face_count) ?? 0;
-    uses.set(face_count, used + 1);
-    return same.length === 1 || tagged ? same[used % same.length] : undefined;
+  function find_body(mesh: StepMesh, index: number, count: number): StepBody | undefined {
+    const same = by_count.get(count);
+    if (!same || same.length === 1) return same?.[0];
+    const named = same.filter(({ name, product }) => (name && name === mesh.name) || (product && product === names[index]));
+    if (named.length === 1) return named[0];
+    if (!tagged) return undefined;
+    if (!ids) {
+      try {
+        const pass = reader.ReadStepFile(tagged, settings);
+        ids = pass.success && pass.meshes.length === result.meshes.length ? pass.meshes : [];
+      } catch {
+        ids = [];
+      }
+    }
+    const match = ids[index];
+    if (!match?.color || mesh.index.array.length !== match.index.array.length) return undefined;
+    const tag = bodies[body_of_tag(match.color)];
+    return tag?.faces.length === count ? tag : undefined;
   }
 }
 

@@ -33,6 +33,21 @@ function lab_distance(first: Lab, second: Lab): number {
   return (first[0] - second[0]) ** 2 + (first[1] - second[1]) ** 2 + (first[2] - second[2]) ** 2;
 }
 
+/** The catalog has no equally bright equivalent for many display colors. For
+ * saturated samples, compare hue separately so a brighter but unrelated hue
+ * doesn't win. Fade back to ordinary OKLab distance near neutral colors. */
+function match_distance(source: Lab, target: Lab): number {
+  const chroma = Math.hypot(source[1], source[2]);
+  const weight = Math.min(1, Math.max(0, (chroma - 0.04) / 0.1));
+  const normal = lab_distance(source, target);
+  if (weight === 0) return normal;
+  const other = Math.hypot(target[1], target[2]);
+  const dot = source[1] * target[1] + source[2] * target[2];
+  const hue = 2 * (1 - dot / (chroma * Math.max(other, 0.04)));
+  const vivid = 0.3 * (source[0] - target[0]) ** 2 + (chroma - other) ** 2 + 0.36 * hue;
+  return normal + weight * (vivid - normal);
+}
+
 /** Finds the nearest catalog colour among an allowed set. Results are cached at 5 bits per channel. */
 export class ColourMatcher {
   private readonly cache = new Int16Array(32768).fill(-1);
@@ -59,7 +74,7 @@ function nearest(lab: Lab, choices: number[]): number {
   let best = allowed[0];
   let best_distance = Infinity;
   for (const colour of allowed) {
-    const distance = lab_distance(lab, colour_labs[colour]);
+    const distance = match_distance(lab, colour_labs[colour]);
     if (distance < best_distance) {
       best_distance = distance;
       best = colour;

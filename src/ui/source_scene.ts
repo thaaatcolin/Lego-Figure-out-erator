@@ -40,6 +40,7 @@ export class SourceScene {
       material.dispose();
     }
     this.holder.clear();
+    this.holder.scale.setScalar(1);
     const maps = [undefined, ...source.textures.map(({ width, height, data }) => {
       const texture = new DataTexture(new Uint8Array(data.buffer, data.byteOffset, data.byteLength) as Uint8Array<ArrayBuffer>, width, height);
       texture.colorSpace = SRGBColorSpace;

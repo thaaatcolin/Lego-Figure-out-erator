@@ -388,6 +388,8 @@ export class Layout {
       for (let plate = z; plate < z + band_plates; plate++) {
         if (this.is_reserved(x, y, plate) || this.is_reserved(back_x, back_y, plate)) return empty_cell;
         if (!this.is_filled(back_x, back_y, plate) || this.owner_at(back_x, back_y, plate) !== free || this.owner_at(x, y, plate) !== free) return empty_cell;
+        const front_colour = this.cells[this.index_of(x, y, plate)];
+        if (front_colour >= 0 && front_colour !== colour) return empty_cell;
         const back_colour = this.cells[this.index_of(back_x, back_y, plate)];
         if (back_colour !== hidden_cell && back_colour !== colour) return empty_cell;
         if (plate !== base && !this.is_open(out_x, out_y, plate)) return empty_cell;

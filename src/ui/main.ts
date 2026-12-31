@@ -11,7 +11,7 @@ import { scene_bounds } from "../core/voxelize";
 import type { EngineReply, EngineRequest } from "../engine.worker";
 import { extension_of, image_extensions, load_image, load_model, orient_joints, orient_scene } from "../input/load_model";
 import type { UpAxis } from "../input/load_model";
-import { read_example } from "../input/load_example";
+import { example_settings, read_example, set_base_colours } from "../input/load_example";
 import { attach_text, make_book, make_build_order, make_pages, shown_pieces } from "./book";
 import type { BookPage, BuildOrder } from "./book";
 import { BricksPanel } from "./bricks_panel";
@@ -22,7 +22,7 @@ import { PaintPanel } from "./paint_panel";
 import { PalettePanel } from "./palette_panel";
 import { save_file } from "./save_file";
 import { TimelapsePanel } from "./timelapse_panel";
-import { overview_direction, PictureMaker, step_direction, Viewer } from "./viewer";
+import { overview_direction, overview_for_size, PictureMaker, step_direction, Viewer } from "./viewer";
 
 const settings_key = "figure-out-erato-settings";
 /** Rough surface in square millimetres that one piece covers. The real value goes from 70 to 230. */
@@ -35,7 +35,7 @@ function element<Type extends HTMLElement>(id: string): Type {
   return document.getElementById(id) as Type;
 }
 
-type OpenedFile = { name: string } & ({ type: "scene"; scene: SceneGeometry; up: UpAxis; turns: number; joints: JointChoice[]; removed: Set<number> } | { type: "image"; image: RasterImage });
+type OpenedFile = { name: string } & ({ type: "scene"; scene: SceneGeometry; up: UpAxis; turns: number; joints: JointChoice[]; removed: Set<number>; suggested?: readonly string[] } | { type: "image"; image: RasterImage });
 const view_names = ["source", "model", "steps", "film", "parts"] as const;
 type ViewName = (typeof view_names)[number];
 
@@ -51,13 +51,12 @@ const locks = [
   { lock: "lock_height", size: "max_height_mm", input: "max_height", name: "height" },
 ] as const;
 /** The examples travel as text inside a script, because some hosts do not serve .bin files. */
-/** The thin walls of the box do not hold together in a smaller build. */
-const model_examples: Record<string, { load: () => Promise<{ default: string }>; name: string; up: UpAxis; least_pieces?: number }> = {
-  cybertruck: { load: () => import("../examples/cybertruck.bin?inline"), name: "Cybertruck", up: "z" },
-  airstream: { load: () => import("../examples/airstream.bin?inline"), name: "Airstream", up: "y" },
-  waverunner: { load: () => import("../examples/waverunner.bin?inline"), name: "Waverunner", up: "y" },
-  cooler: { load: () => import("../examples/cooler.bin?inline"), name: "Coleman cooler", up: "y" },
-  box: { load: () => import("../examples/box.bin?inline"), name: "Greenmade 27G box", up: "y", least_pieces: 1000 },
+const model_examples: Record<string, { load: () => Promise<{ default: string }>; name: string; up: UpAxis; detail: number; suggested?: readonly string[] }> = {
+  cybertruck: { load: () => import("../examples/cybertruck.bin?inline"), ...example_settings.cybertruck },
+  airstream: { load: () => import("../examples/airstream.bin?inline"), ...example_settings.airstream },
+  waverunner: { load: () => import("../examples/waverunner.bin?inline"), ...example_settings.waverunner },
+  cooler: { load: () => import("../examples/cooler.bin?inline"), ...example_settings.cooler },
+  box: { load: () => import("../examples/box.bin?inline"), ...example_settings.box },
 };
 const size_fields = { max_width: "max_width_mm", max_depth: "max_depth_mm", max_height: "max_height_mm" } as const;
 
@@ -76,6 +75,7 @@ let should_aim = true;
 
 /** Piece target from before an example that needs more pieces. */
 let target_before_example: number | undefined;
+let custom_target = false;
 
 const viewer = start_viewer();
 let picture_maker: PictureMaker | undefined;
@@ -185,6 +185,9 @@ function update_visibility(): void {
   element("image_options").hidden = opened?.type !== "image";
   element("scene_options").hidden = opened?.type !== "scene";
   element("base_colour_field").hidden = opened?.type !== "scene" || opened.scene.has_colour;
+  element("example_colours").hidden = opened?.type !== "scene" || !opened.suggested;
+  element("example_detail").hidden = target_before_example === undefined || parameters.sizing !== "pieces";
+  element("example_detail").textContent = `This example starts at a target of ${parameters.target_pieces.toLocaleString("en-US")} pieces for detail. Adjust it under Size and budget.`;
 }
 
 function controls_changed(): void {
@@ -314,7 +317,8 @@ function finish(next: GenerationResult): void {
   slider.max = String(pages.length);
   update_visibility();
   draw_generate_bar();
-  const direction = should_aim || current_view === "source" ? overview_direction(next.model) : viewer.direction();
+  const from_scene = current_view === "source" && opened?.type === "scene";
+  const direction = should_aim && !from_scene ? overview_direction(next.model) : viewer.direction();
   show_view(current_view === "source" ? "model" : current_view);
   if (current_view === "model") viewer.aim(all_ids(), direction);
   should_aim = false;
@@ -344,6 +348,8 @@ function show_error(message: string): void {
 
 function show_view(view: ViewName): void {
   const changed = view !== current_view;
+  const comparing = opened?.type === "scene" && ((view === "model" && current_view === "source") || (view === "source" && current_view === "model"));
+  const direction = comparing ? viewer.direction() : undefined;
   current_view = view;
   for (const name of view_names) element(`tab_${name}`).setAttribute("aria-selected", String(name === view));
   // On a narrow screen the row of tabs scrolls.
@@ -363,12 +369,15 @@ function show_view(view: ViewName): void {
   element("source_hint").textContent = `Click a ${view === "model" ? "brick" : paint_panel.mode === "faces" ? "face" : "component"} to select it. Then choose its color.`;
   element("export_row").hidden = view === "source" || !result;
   show_footer(view);
-  if (view === "source") show_source(changed);
+  if (view === "source" && opened?.type === "scene") {
+    viewer.show_source();
+    if (changed) viewer.aim_source(direction ?? overview_for_size(measure_source(opened).size));
+  }
   element("step_overlay").hidden = element("step_controls").hidden = view !== "steps";
   if (!result) return;
   if (view === "model") {
     viewer.show(all_ids(), bricks_panel.selected);
-    if (changed) viewer.aim(all_ids(), overview_direction(result.model));
+    if (changed) viewer.aim(all_ids(), direction ?? overview_direction(result.model));
   }
   if (view === "steps") show_page(page_index, true);
   if (view === "film") timelapse_panel.open();
@@ -378,13 +387,6 @@ function show_view(view: ViewName): void {
 function show_footer(view: ViewName): void {
   if (view === "source" || !result) show_source_stats();
   else show_stats(result);
-}
-
-/** Show the source file before anything becomes bricks. */
-function show_source(is_aimed: boolean): void {
-  if (opened?.type !== "scene") return;
-  viewer.show_source();
-  if (is_aimed) viewer.aim_source(step_direction(0));
 }
 
 function load_source(file: OpenedFile): void {
@@ -493,7 +495,7 @@ function show_source_stats(): void {
   const { size } = measure_source(opened);
   const total = opened.scene.part_names?.length ?? 1;
   write_stats([
-    ["Components", opened.removed.size > 0 ? `${total - opened.removed.size} of ${total}` : String(total)],
+    ["Bodies", opened.removed.size > 0 ? `${total - opened.removed.size} of ${total}` : String(total)],
     ["Size in the file W × D × H", size.map((value) => value.toLocaleString("en-US", { maximumSignificantDigits: 4 })).join(" × ")],
     ["Triangles", (opened.scene.positions.length / 9).toLocaleString("en-US")],
   ]);
@@ -535,6 +537,8 @@ function open_source(next: OpenedFile): void {
   Object.assign(parameters, { colour_swaps: [], lock_width: false, lock_depth: false, lock_height: false, keep_proportions: true });
   joints_panel.load(next.type === "scene" ? next.joints : [], (next.type === "scene" && next.scene.body_names) || []);
   should_aim = true;
+  element<HTMLInputElement>("use_example_colours").checked = true;
+  if (next.type === "scene" && !next.scene.has_colour) set_uncoloured_source(next);
   components_panel.load(next.type === "scene" ? list_components(next.scene) : [], next.type === "scene" ? next.removed : new Set());
   paint_panel.load(next.type === "scene" ? next.scene : undefined);
   palette_panel.show([]);
@@ -560,7 +564,7 @@ async function open_file(file: File): Promise<void> {
       open_source({ name: file.name, type: "image", image: await load_image(file) });
     } else {
       const { scene: loaded, up } = await load_model(file.name, await file.arrayBuffer());
-      const scene = find_components(loaded);
+      const scene = find_components(loaded, "bodies");
       open_source({ name: file.name, type: "scene", scene, up, turns: 0, joints: [], removed: new Set() });
     }
   } catch (error) {
@@ -576,19 +580,33 @@ function leave_example(): void {
   target_before_example = undefined;
 }
 
-async function open_model_example({ load, name, up, least_pieces = 0 }: (typeof model_examples)[string]): Promise<void> {
+/** Match the source preview to the base color. Suggested palettes exist only for uncolored examples. */
+function set_uncoloured_source({ scene, suggested }: OpenedScene): void {
+  set_base_colours(scene, parameters.base_colour, element<HTMLInputElement>("use_example_colours").checked ? suggested : undefined);
+}
+
+function update_base_colour(): void {
+  if (opened?.type !== "scene" || (opened.scene.has_colour && !opened.suggested)) return;
+  set_uncoloured_source(opened);
+  load_source(opened);
+  components_panel.update_colours(list_components(opened.scene));
+  update_visibility();
+  if (current_view === "source") viewer.request_frame();
+}
+
+async function open_model_example({ load, name, up, detail, suggested }: (typeof model_examples)[string]): Promise<void> {
   stop_engine();
   show_error("");
   show_progress("Opening the example", 0);
   try {
     const { default: data_url } = await load();
-    const scene = find_components(read_example(Uint8Array.from(atob(data_url.slice(data_url.indexOf(",") + 1)), (letter) => letter.charCodeAt(0))));
+    const scene = find_components(read_example(Uint8Array.from(atob(data_url.slice(data_url.indexOf(",") + 1)), (letter) => letter.charCodeAt(0))), "bodies");
     leave_example();
-    if (parameters.target_pieces < least_pieces) {
+    if (!custom_target && parameters.sizing === "pieces" && parameters.target_pieces === default_parameters.target_pieces) {
       target_before_example = parameters.target_pieces;
-      parameters.target_pieces = least_pieces;
+      parameters.target_pieces = detail;
     }
-    open_source({ name: `Example: ${name}`, type: "scene", scene, up, turns: 0, joints: [], removed: new Set() });
+    open_source({ name: `Example: ${name}`, type: "scene", scene, up, turns: 0, joints: [], removed: new Set(), suggested: scene.has_colour ? undefined : suggested });
   } catch (error) {
     console.error(error);
     fail("The example could not be loaded. Reload the page and try again.");
@@ -602,7 +620,7 @@ function open_sample(name: string): void {
   }
   leave_example();
   if (name === "heart") open_source({ name: "Example: heart", type: "image", image: sample_heart() });
-  else open_source({ name: `Example: ${name}`, type: "scene", scene: find_components(name === "duck" ? sample_duck() : sample_house()), up: "z", turns: 0, joints: [], removed: new Set() });
+  else open_source({ name: `Example: ${name}`, type: "scene", scene: find_components(name === "duck" ? sample_duck() : sample_house(), "bodies"), up: "z", turns: 0, joints: [], removed: new Set() });
 }
 
 function export_name(): string {
@@ -753,7 +771,12 @@ controls.addEventListener("input", (event) => {
     return;
   }
   if ((event.target as HTMLInputElement).name === "image_mode") should_aim = true;
+  if (id === "target_pieces") {
+    custom_target = true;
+    target_before_example = undefined;
+  }
   controls_changed();
+  if (id === "base_colour" || id === "use_example_colours") update_base_colour();
 });
 controls.addEventListener("change", (event) => {
   // Show the limited value after the person leaves the field.
@@ -825,8 +848,11 @@ element("another_layout").addEventListener("click", () => {
 element("reset_controls").addEventListener("click", () => {
   parameters = { ...default_parameters };
   target_before_example = undefined;
+  custom_target = false;
+  element<HTMLInputElement>("use_example_colours").checked = true;
   write_controls();
   controls_changed();
+  update_base_colour();
 });
 element("samples").addEventListener("click", ({ target }) => {
   const name = (target as HTMLElement).dataset.sample;

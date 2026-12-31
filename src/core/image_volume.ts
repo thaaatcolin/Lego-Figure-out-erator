@@ -75,22 +75,25 @@ interface ResampledImage {
   coverage: Float32Array;
 }
 
-/** Average the pixels under each cell. */
+/** Integrate the area of each pixel under a cell. Fractional edge pixels keep
+ * the two sides of a symmetric image symmetric, even at non-integer scales. */
 function resample(image: RasterImage, columns: number, rows: number): ResampledImage {
   const rgb = new Float32Array(columns * rows * 3);
   const coverage = new Float32Array(columns * rows);
   for (let row = 0; row < rows; row++) {
-    const start_y = Math.floor((row * image.height) / rows);
-    const end_y = Math.max(start_y + 1, Math.floor(((row + 1) * image.height) / rows));
+    const start_y = row * image.height / rows;
+    const end_y = (row + 1) * image.height / rows;
     for (let column = 0; column < columns; column++) {
-      const start_x = Math.floor((column * image.width) / columns);
-      const end_x = Math.max(start_x + 1, Math.floor(((column + 1) * image.width) / columns));
+      const start_x = column * image.width / columns;
+      const end_x = (column + 1) * image.width / columns;
       const sum = [0, 0, 0];
       let opaque = 0;
-      for (let y = start_y; y < end_y; y++) {
-        for (let x = start_x; x < end_x; x++) {
+      for (let y = Math.floor(start_y); y < end_y; y++) {
+        const height = Math.min(y + 1, end_y) - Math.max(y, start_y);
+        for (let x = Math.floor(start_x); x < end_x; x++) {
           const pixel = 4 * (x + image.width * y);
-          const alpha = image.data[pixel + 3] / 255;
+          const width = Math.min(x + 1, end_x) - Math.max(x, start_x);
+          const alpha = height * width * image.data[pixel + 3] / 255;
           opaque += alpha;
           for (let channel = 0; channel < 3; channel++) sum[channel] += alpha * image.data[pixel + channel];
         }

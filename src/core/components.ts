@@ -50,8 +50,15 @@ export function without_components(scene: SceneGeometry, removed: ReadonlySet<nu
 
 /** Give each triangle corner the number of the first corner at the same place. */
 export function corner_numbers(positions: Float32Array): Uint32Array {
-  let extent = 0;
-  for (const value of positions) extent = Math.max(extent, Math.abs(value));
+  // Welding tolerance depends on the model's size, not its distance from the CAD origin.
+  const low = [Infinity, Infinity, Infinity];
+  const high = [-Infinity, -Infinity, -Infinity];
+  for (let index = 0; index < positions.length; index++) {
+    const axis = index % 3;
+    low[axis] = Math.min(low[axis], positions[index]);
+    high[axis] = Math.max(high[axis], positions[index]);
+  }
+  const extent = Math.max(...high.map((value, axis) => value - low[axis]));
   const grid = extent > 0 ? 1e6 / extent : 1;
   const first_at = new Map<string, number>();
   return Uint32Array.from({ length: positions.length / 3 }, (_, corner) => {
@@ -67,8 +74,11 @@ export function corner_numbers(positions: Float32Array): Uint32Array {
  * Give a scene separate components.
  * First come the bodies. A body with several appearances then becomes one component per appearance.
  */
-export function find_components(scene: SceneGeometry): SceneGeometry {
-  return find_parts(find_bodies(scene));
+export function find_components(scene: SceneGeometry, grouping: "appearances" | "bodies" = "appearances"): SceneGeometry {
+  const bodies = find_bodies(scene);
+  // An appearance may be just one side of a closed solid. Only whole bodies are removable in the editor.
+  if (grouping === "bodies") return { ...bodies, part_ids: bodies.body_ids, part_names: bodies.body_names };
+  return find_parts(bodies);
 }
 
 /** Divide the bodies by their colour and texture. A window and its frame can be faces of one solid. */

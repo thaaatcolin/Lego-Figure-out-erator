@@ -25,6 +25,11 @@ export interface SceneGeometry {
   body_ids?: Uint16Array;
   /** Name per body. Names can repeat. */
   body_names?: string[];
+  /** Part number per triangle. A body with several appearances has one part for each of them. */
+  part_ids?: Uint16Array;
+  part_names?: string[];
+  /** Appearance names from the file. The key is the colour as "red,green,blue". */
+  colour_names?: Record<string, string>;
   /** Face number per triangle. Only CAD files have it. The numbers can have gaps. */
   face_ids?: Uint32Array;
   /** Catalog colour that a person chose per triangle. -1 keeps the colour of the file. */

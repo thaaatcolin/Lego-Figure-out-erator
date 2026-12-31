@@ -113,9 +113,9 @@ export class PaintPanel {
   private selected_triangles(): number[] {
     if (this.mode === "faces") return [...this.faces];
     const { selected } = this.components;
-    const { body_ids, positions } = this.scene!;
+    const { part_ids, positions } = this.scene!;
     const triangles: number[] = [];
-    for (let triangle = 0; triangle * 9 < positions.length; triangle++) if (selected.has(body_ids?.[triangle] ?? 0)) triangles.push(triangle);
+    for (let triangle = 0; triangle * 9 < positions.length; triangle++) if (selected.has(part_ids?.[triangle] ?? 0)) triangles.push(triangle);
     return triangles;
   }
 

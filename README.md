@@ -45,6 +45,7 @@ Eight examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunn
 3. Select **Remove**. Select **Restore** to bring a component back.
 
 A file without separate bodies is divided where its surfaces do not touch.
+A body with several appearances is divided by appearance, for example into glass, steel and trim.
 
 ## Choose colors before the build
 

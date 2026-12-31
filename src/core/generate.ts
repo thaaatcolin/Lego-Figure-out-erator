@@ -246,7 +246,6 @@ function make_scene_shape(source: SceneGeometry, parameters: DesignParameters, v
       const scales = extents_mm.map((extent, axis) => (bounds.size[axis] > 0 ? extent / bounds.size[axis] : 1)) as [number, number, number];
       const results = scenes.map((group_scene) => voxelize(group_scene, bounds, scales, parameters.piece_style, matcher, base_colour));
       const notes = [...joint_notes, ...paint_notes];
-      if (results.some(({ watertight }) => !watertight)) notes.push("The mesh has holes in its surface. The app closed them, so small details can look thicker.");
       const grids = results.map(({ grid }) => grid);
       const changes = recolour(grids, parameters, painted);
       const lost = painted.filter((colour) => !changes.sources.includes(colour)).map((colour) => colours[colour].name);

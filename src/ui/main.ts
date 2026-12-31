@@ -58,7 +58,6 @@ const model_examples: Record<string, { load: () => Promise<{ default: string }>;
   waverunner: { load: () => import("../examples/waverunner.bin?inline"), name: "Waverunner", up: "y" },
   cooler: { load: () => import("../examples/cooler.bin?inline"), name: "Coleman cooler", up: "y" },
   box: { load: () => import("../examples/box.bin?inline"), name: "Greenmade 27G box", up: "y", least_pieces: 1000 },
-  fl_assembly: { load: () => import("../examples/fl_assembly.bin?inline"), name: "FL assembly", up: "y" },
 };
 const size_fields = { max_width: "max_width_mm", max_depth: "max_depth_mm", max_height: "max_height_mm" } as const;
 

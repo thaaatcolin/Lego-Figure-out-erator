@@ -5,6 +5,7 @@ import { find_components } from "../src/core/components";
 import { FaceFinder } from "../src/core/faces";
 import { default_parameters, generate } from "../src/core/generate";
 import { recolour_pieces, restore_colours } from "../src/core/recolour";
+import { sample_duck } from "../src/core/samples";
 import type { GenerationResult, SceneGeometry } from "../src/core/types";
 import { read_example } from "../src/input/load_example";
 import { check_build } from "./check_build";
@@ -31,10 +32,10 @@ describe("faces", () => {
     expect(finder.face_of(3, 90)).toHaveLength(12);
   });
 
-  test("a STEP example keeps its CAD faces, and an STL example does not have them", () => {
+  test("a STEP example keeps its CAD faces, and a mesh does not have them", () => {
     const read = (name: string) => find_components(read_example(readFileSync(`src/examples/${name}.bin`)));
     expect(new FaceFinder(read("cooler")).is_exact).toBe(true);
-    expect(new FaceFinder(read("fl_assembly")).is_exact).toBe(false);
+    expect(new FaceFinder(sample_duck()).is_exact).toBe(false);
   });
 });
 

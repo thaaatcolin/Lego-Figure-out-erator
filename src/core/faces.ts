@@ -42,7 +42,7 @@ export class FaceFinder {
   private found: { angle: number; ids: ArrayLike<number> } | undefined;
 
   constructor(private readonly scene: SceneGeometry) {
-    // An example from an STL file has about one connected surface per component, so its numbers are not faces.
+    // An example made from an STL file has about one connected surface per component, so its numbers are not faces.
     this.is_exact = scene.face_ids !== undefined && new Set(scene.face_ids).size >= least_faces * (scene.body_names?.length ?? 1);
   }
 

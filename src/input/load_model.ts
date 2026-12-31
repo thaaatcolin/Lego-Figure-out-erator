@@ -116,8 +116,7 @@ export async function load_model(name: string, content: ArrayBuffer): Promise<Lo
 
 async function load_step(content: ArrayBuffer): Promise<SceneGeometry> {
   const [{ default: start_occt }, { default: wasm_url }] = await Promise.all([import("occt-import-js"), import("occt-import-js/dist/occt-import-js.wasm?url")]);
-  const occt = await start_occt({ locateFile: () => wasm_url });
-  const { meshes, root, colour_names } = import_step(occt, new Uint8Array(content), { linearUnit: "millimeter", linearDeflectionType: "bounding_box_ratio", linearDeflection: 0.001, angularDeflection: 0.5 });
+  const { meshes, root, colour_names } = await import_step(() => start_occt({ locateFile: () => wasm_url }), new Uint8Array(content), { linearUnit: "millimeter", linearDeflectionType: "bounding_box_ratio", linearDeflection: 0.0005, angularDeflection: 0.5 });
   return from_step_meshes(meshes, root, colour_names);
 }
 

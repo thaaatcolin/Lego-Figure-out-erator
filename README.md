@@ -37,7 +37,7 @@ The app runs fully in your browser. Your files stay on your computer.
 4. Select **Generate the model**.
 5. After a later change, select **Generate again**.
 
-Eight examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunner, Coleman cooler and Greenmade 27G box.
+Nine examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunner, Coleman cooler, Tractor and Greenmade 27G box.
 
 | Source | Brick model |
 |---|---|

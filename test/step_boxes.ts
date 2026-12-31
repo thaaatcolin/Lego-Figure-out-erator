@@ -5,6 +5,8 @@ interface Box {
   colour?: Colour;
   /** Colours of single faces: low x, high x, low y, high y, low z, high z. */
   faces?: Record<number, Colour>;
+  /** With shells, the cube is a surface model. Each shell has its own faces and colour. */
+  shells?: { faces: number[]; colour: Colour }[];
 }
 
 /** A STEP file with cubes of 10 mm in a row. Each cube is its own part in an assembly. */
@@ -41,7 +43,7 @@ export function step_boxes(boxes: Box[]): string {
     styled.push(add(`STYLED_ITEM('color',(${style}),${item})`));
   };
   const origin = placement([0, 0, 0]);
-  const parts = boxes.map(({ name, colour, faces = {} }) => {
+  const parts = boxes.map(({ name, colour, faces = {}, shells }) => {
     const corner = (bits: number) => [0, 1, 2].map((at) => (bits & (1 << at) ? 10 : 0));
     const vertices = Array.from({ length: 8 }, (_, bits) => add(`VERTEX_POINT('',${point(corner(bits))})`));
     const edges = new Map<string, string>();
@@ -63,6 +65,14 @@ export function step_boxes(boxes: Box[]): string {
       const plane = add(`PLANE('',${add(`AXIS2_PLACEMENT_3D('',${point(corner(ring[0]))},${direction(normal)},${direction(along)})`)})`);
       return add(`ADVANCED_FACE('',(${add(`FACE_OUTER_BOUND('',${loop},.T.)`)}),${plane},.T.)`);
     });
+    if (shells) {
+      const items = shells.map((shell) => {
+        const item = add(`OPEN_SHELL('',(${shell.faces.map((face) => face_items[face]).join(",")}))`);
+        paint(item, shell.colour);
+        return item;
+      });
+      return make_product(name, [add(`SHELL_BASED_SURFACE_MODEL('NONE',(${items.join(",")}))`), origin], "MANIFOLD_SURFACE_SHAPE_REPRESENTATION");
+    }
     const solid = add(`MANIFOLD_SOLID_BREP('${name}',${add(`CLOSED_SHELL('',(${face_items.join(",")}))`)})`);
     if (colour) paint(solid, colour);
     for (const [face, face_colour] of Object.entries(faces)) paint(face_items[Number(face)], face_colour);

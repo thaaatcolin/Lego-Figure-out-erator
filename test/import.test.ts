@@ -12,8 +12,8 @@ import { step_boxes } from "./step_boxes";
 
 const settings = { linearUnit: "millimeter" };
 
-async function read(text: string) {
-  const { meshes, root, colour_names } = import_step(await start_occt(), new TextEncoder().encode(text), settings);
+async function read(text: string, piece_size?: number) {
+  const { meshes, root, colour_names } = await import_step(start_occt, new TextEncoder().encode(text), settings, piece_size);
   return find_components(from_step_meshes(meshes, root, colour_names));
 }
 
@@ -43,6 +43,18 @@ describe("STEP import", () => {
     expect(parts).toContain("First | 255,0,0 | 12");
     expect(parts).toContain("Second | 0,0,255 | 12");
     expect(parts.some((part) => part.includes("(Third)") && part.includes("| 0,255,0 | 2"))).toBe(true);
+  });
+
+  test("each shell of a surface model keeps its name and colour", async () => {
+    const shells = [{ faces: [0, 1, 2], colour: ["", 0, 255, 0] as [string, number, number, number] }, { faces: [3], colour: ["", 255, 0, 0] as [string, number, number, number] }];
+    const scene = await read(step_boxes([{ name: "Plate", colour: ["", 0, 0, 255] }, { name: "Hood", shells }]));
+    expect(summary(scene)).toEqual(["Plate | 0,0,255 | 12", "Hood | 0,255,0 | 6", "Hood | 255,0,0 | 2"]);
+  });
+
+  test("a file in pieces gives the same model", async () => {
+    const text = step_boxes([{ name: "First", colour: ["", 255, 0, 0] }, { name: "Second", colour: ["", 0, 0, 255] }, { name: "Third", faces: { 2: ["", 0, 255, 0] } }]);
+    const [whole, divided] = [await read(text), await read(text, 1)];
+    expect(list_components(divided).map(({ name, rgb, triangles, low, size }) => ({ name, rgb, triangles, low, size }))).toEqual(list_components(whole).map(({ name, rgb, triangles, low, size }) => ({ name, rgb, triangles, low, size })));
   });
 });
 

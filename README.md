@@ -46,6 +46,25 @@ Nine examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunne
 
 A file without separate bodies is divided where its surfaces do not touch.
 
+## Choose colors before the build
+
+1. Open the **Source** view.
+2. Find **Paint the source**.
+3. Choose **Components** or **Faces**.
+4. Click one or more of them in the picture.
+5. Select a color.
+
+A STEP file has exact faces. In an STL, OBJ or GLB file, a face ends at a sharp edge.
+Move the slider to change how sharp that edge must be.
+
+## Change the color of single bricks
+
+1. Open the **Brick model** view.
+2. Click one or more bricks.
+3. Select a color. The parts list and the instructions follow at once.
+
+A new build does not keep these colors.
+
 ## Show the build
 
 1. Open the **Build steps** view.

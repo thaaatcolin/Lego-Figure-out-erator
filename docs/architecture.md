@@ -15,6 +15,7 @@
 |---|---|---|
 | 1. Read | `src/input/load_model.ts` | Triangles in millimetres (`SceneGeometry`), or pixels (`RasterImage`). |
 | 1b. Select components | `src/core/components.ts` | The source without the removed bodies. |
+| 1c. Paint | `src/core/faces.ts`, `src/ui/paint_panel.ts` | A chosen catalog colour per triangle. |
 | 2. Fill cells | `src/core/voxelize.ts`, `image_volume.ts` | `VoxelGrid` with a colour and a fill level per cell. |
 | 3. Prepare | `src/core/prepare_volume.ts` | Joined bodies, hollow core, base plate. |
 | 3b. Add joints | `src/core/articulate.ts` | One grid per rigid group, joint parts and planned travel. |
@@ -24,6 +25,7 @@
 | 6b. Test joints | `src/core/joint_test.ts` | Tested travel and pin load of each joint. |
 | 7. Plan steps | `src/core/sequence.ts` | Tree of steps and sub-assemblies. |
 | 7b. Show the build | `src/ui/timelapse.ts` | Camera path, falling pieces and a video file. |
+| 7c. Paint bricks | `src/core/recolour.ts` | New piece colours with the same layout. |
 | 8. Export | `src/core/exports.ts`, `src/ui/book.ts` | Parts lists, LDraw file, PDF. |
 
 `src/core/generate.ts` joins the stages. It also searches for the size that meets the piece target or the cost ceiling.
@@ -80,6 +82,16 @@
 - The grid sets the steps: 8 mm for width and depth, 3.2 mm for height.
 - A color swap changes the cells before the layout, so each piece exists in its new color.
 - A joint part without the chosen color uses black, white or gray.
+
+## Paint
+
+- `SceneGeometry.paint` holds one catalog colour per triangle. The value -1 keeps the colour of the file.
+- The STEP reader gives each CAD face its own corners. The app uses this to find the faces.
+- Other files have no faces. There, `FaceFinder` joins triangles until the angle between them is too large.
+- A painted face wins the cells that it shares with other faces, so an edge has the painted colour.
+- A reduced palette always keeps the painted colours.
+- Paint on finished bricks does not change the layout. A brick changes only if its part exists in that colour.
+- A new build has other bricks, so it does not keep the paint on bricks.
 
 ## Known limits
 

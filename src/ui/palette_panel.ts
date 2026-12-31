@@ -1,14 +1,8 @@
 import { colours } from "../core/catalog";
 import type { PaletteEntry } from "../core/types";
+import { make_colour_picker, swatch } from "./colour_picker";
 
 type SwapHandler = (source: number, target: number) => void;
-
-function swatch(colour: number): HTMLElement {
-  const node = document.createElement("i");
-  node.className = "swatch";
-  node.style.background = `rgb(${colours[colour].rgb.join(",")})`;
-  return node;
-}
 
 /** The colours of the current build. A person can pick another colour for each one. */
 export class PalettePanel {
@@ -58,24 +52,9 @@ export class PalettePanel {
   }
 
   private make_picker(source: number, current: number): HTMLElement {
-    const picker = document.createElement("div");
-    picker.className = "colour_picker";
-    picker.append(
-      ...colours.map(({ name }, index) => {
-        const choice = document.createElement("button");
-        choice.type = "button";
-        choice.title = index === source ? `${name} (original)` : name;
-        choice.dataset.colour = String(index);
-        choice.setAttribute("aria-label", choice.title);
-        choice.setAttribute("aria-pressed", String(index === current));
-        choice.append(swatch(index));
-        choice.addEventListener("click", () => {
-          this.open_source = undefined;
-          this.on_swap(source, index);
-        });
-        return choice;
-      }),
-    );
-    return picker;
+    return make_colour_picker((colour) => {
+      this.open_source = undefined;
+      this.on_swap(source, colour);
+    }, current, source);
   }
 }

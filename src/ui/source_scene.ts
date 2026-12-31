@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Color, DataTexture, DoubleSide, Group, Mesh, MeshLambertMaterial, Raycaster, RepeatWrapping, Scene, SRGBColorSpace, Vector3 } from "three";
 import type { OrthographicCamera, Vector2 } from "three";
+import { colours as catalog_colours } from "../core/catalog";
 import type { SceneGeometry } from "../core/types";
 import { add_lights } from "./lights";
 
@@ -7,10 +8,19 @@ import { add_lights } from "./lights";
 const display_size = 200;
 const selected_colour = new Color("#ff7a00");
 
+export interface SourcePlace {
+  component: number;
+  triangle: number;
+}
+
 /** The source file as it is, with one object per component. */
 export class SourceScene {
   readonly scene = new Scene();
   private readonly holder = new Group();
+  private source: SceneGeometry | undefined;
+  /** The paint that the picture shows now. */
+  private drawn_paint: Int16Array | undefined;
+  private selected_faces: Mesh<BufferGeometry, MeshLambertMaterial> | undefined;
   private components: Mesh<BufferGeometry, MeshLambertMaterial[]>[] = [];
   private materials: MeshLambertMaterial[] = [];
   private selected_materials: MeshLambertMaterial[] = [];
@@ -21,6 +31,9 @@ export class SourceScene {
   }
 
   load(source: SceneGeometry): void {
+    this.source = source;
+    this.drawn_paint = source.paint?.slice();
+    this.mark_faces(new Set());
     for (const { geometry } of this.components) geometry.dispose();
     for (const material of [...this.materials, ...this.selected_materials]) {
       material.map?.dispose();
@@ -39,7 +52,7 @@ export class SourceScene {
     }));
     this.materials = make(false);
     this.selected_materials = make(true);
-    this.components = split_by_body(source).map((triangles) => new Mesh(make_geometry(source, triangles), this.materials));
+    this.components = split_by_body(source).map((triangles) => make_component(source, triangles, this.materials));
     this.components.forEach((mesh, body) => {
       mesh.userData.body = body;
       if (mesh.geometry.getAttribute("position").count > 0) this.holder.add(mesh);
@@ -49,8 +62,48 @@ export class SourceScene {
     this.holder.updateMatrixWorld(true);
   }
 
-  /** Hide the removed components and mark the selected ones. */
-  mark(selected: ReadonlySet<number>, removed: ReadonlySet<number>): void {
+  /** Draw the components again whose paint changed. */
+  repaint(): void {
+    const { source, drawn_paint } = this;
+    if (!source?.paint || !drawn_paint) return;
+    const changed = new Set<number>();
+    source.paint.forEach((colour, triangle) => {
+      if (colour !== drawn_paint[triangle]) changed.add(source.body_ids?.[triangle] ?? 0);
+    });
+    drawn_paint.set(source.paint);
+    for (const body of changed) {
+      const mesh = this.components[body];
+      mesh.geometry.dispose();
+      const next = make_component(source, mesh.userData.triangles as number[], this.materials);
+      mesh.geometry = next.geometry;
+      mesh.userData.triangles = next.userData.triangles;
+    }
+  }
+
+  private mark_faces(triangles: ReadonlySet<number>): void {
+    if (this.selected_faces) {
+      this.holder.remove(this.selected_faces);
+      this.selected_faces.geometry.dispose();
+      this.selected_faces.material.dispose();
+      this.selected_faces = undefined;
+    }
+    if (!this.source || triangles.size === 0) return;
+    const { positions } = this.source;
+    const corners = new Float32Array(9 * triangles.size);
+    let at = 0;
+    for (const triangle of triangles) corners.set(positions.subarray(9 * triangle, 9 * (triangle + 1)), 9 * at++);
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new BufferAttribute(corners, 3));
+    // The offset puts the mark in front of the face that it covers.
+    const material = new MeshLambertMaterial({ side: DoubleSide, flatShading: true, color: selected_colour, emissive: selected_colour, emissiveIntensity: 0.5, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+    this.selected_faces = new Mesh(geometry, material);
+    this.holder.add(this.selected_faces);
+    this.selected_faces.updateMatrixWorld(true);
+  }
+
+  /** Hide the removed components. Mark the selected components and the triangles of the selected faces. */
+  mark(selected: ReadonlySet<number>, removed: ReadonlySet<number>, faces: ReadonlySet<number>): void {
+    this.mark_faces(faces);
     this.components.forEach((mesh, body) => {
       mesh.visible = !removed.has(body);
       mesh.material = selected.has(body) ? this.selected_materials : this.materials;
@@ -66,10 +119,13 @@ export class SourceScene {
     });
   }
 
-  pick(place: Vector2, camera: OrthographicCamera): number | undefined {
+  pick(place: Vector2, camera: OrthographicCamera): SourcePlace | undefined {
     const ray = new Raycaster();
     ray.setFromCamera(place, camera);
-    return ray.intersectObjects(this.components.filter((mesh) => mesh.visible && mesh.parent), false)[0]?.object.userData.body as number | undefined;
+    const hit = ray.intersectObjects(this.components.filter((mesh) => mesh.visible && mesh.parent), false)[0];
+    if (!hit) return undefined;
+    const { body, triangles } = hit.object.userData as { body: number; triangles: number[] };
+    return { component: body, triangle: triangles[hit.faceIndex!] };
   }
 }
 
@@ -79,9 +135,13 @@ function split_by_body({ body_ids, body_names, positions }: SceneGeometry): numb
   return lists;
 }
 
-function make_geometry({ positions, colours, uvs, texture_indices }: SceneGeometry, triangles: number[]): BufferGeometry {
+function make_component(source: SceneGeometry, triangles: number[], materials: MeshLambertMaterial[]): Mesh<BufferGeometry, MeshLambertMaterial[]> {
+  const { positions, colours, uvs, texture_indices, paint } = source;
+  const is_painted = (triangle: number) => paint !== undefined && paint[triangle] >= 0;
+  // Paint covers a texture.
+  const texture_of = (triangle: number) => (is_painted(triangle) ? -1 : texture_indices[triangle]);
   // Triangles with the same texture stand together, so that each texture needs one drawing group.
-  const sorted = uvs.length > 0 ? [...triangles].sort((first, second) => texture_indices[first] - texture_indices[second]) : triangles;
+  const sorted = uvs.length > 0 ? [...triangles].sort((first, second) => texture_of(first) - texture_of(second)) : triangles;
   const copy = <Type extends Float32Array | Uint8Array>(source: Type, target: Type, stride: number): Type => {
     sorted.forEach((triangle, at) => target.set(source.subarray(triangle * stride, (triangle + 1) * stride), at * stride));
     return target;
@@ -91,17 +151,20 @@ function make_geometry({ positions, colours, uvs, texture_indices }: SceneGeomet
   // The file has sRGB colours. The renderer mixes light in linear values.
   const linear = new Float32Array(9 * sorted.length);
   sorted.forEach((triangle, at) => {
-    for (let index = 0; index < 9; index++) linear[9 * at + index] = to_linear[colours[9 * triangle + index]];
+    const chosen = is_painted(triangle) ? catalog_colours[paint![triangle]].rgb : undefined;
+    for (let index = 0; index < 9; index++) linear[9 * at + index] = to_linear[chosen ? chosen[index % 3] : colours[9 * triangle + index]];
   });
   geometry.setAttribute("color", new BufferAttribute(linear, 3));
   if (uvs.length > 0) geometry.setAttribute("uv", new BufferAttribute(copy(uvs, new Float32Array(6 * sorted.length), 6), 2));
   let start = 0;
   for (let at = 1; at <= sorted.length; at++) {
-    if (at < sorted.length && texture_indices[sorted[at]] === texture_indices[sorted[start]]) continue;
-    geometry.addGroup(3 * start, 3 * (at - start), texture_indices[sorted[start]] + 1);
+    if (at < sorted.length && texture_of(sorted[at]) === texture_of(sorted[start])) continue;
+    geometry.addGroup(3 * start, 3 * (at - start), texture_of(sorted[start]) + 1);
     start = at;
   }
-  return geometry;
+  const mesh = new Mesh(geometry, materials);
+  mesh.userData.triangles = sorted;
+  return mesh;
 }
 
 const to_linear = Float32Array.from({ length: 256 }, (_, value) => new Color().setRGB(value / 255, 0, 0, SRGBColorSpace).r);

@@ -1,5 +1,6 @@
 import { Color, SRGBColorSpace, TextureLoader, Vector3 } from "three";
 import type { BufferGeometry, Material, Mesh, MeshStandardMaterial, Object3D } from "three";
+import { NumberGroups } from "../core/faces";
 import type { Axis, JointDefinition, RasterImage, SceneGeometry } from "../core/types";
 
 export const model_extensions = ["stl", "obj", "glb", "gltf", "step", "stp"];
@@ -30,6 +31,7 @@ export class SceneCollector {
   private has_colour = false;
   private readonly body_names: string[] = [];
   private readonly body_ids: number[] = [];
+  private readonly face_ids: number[] = [];
 
   /** The next triangles belong to a new body. */
   start_body(name: string): void {
@@ -51,7 +53,9 @@ export class SceneCollector {
     this.uvs.push(u, v);
   }
 
-  close_triangle(texture: number): void {
+  /** `face` is the number of the CAD face, for files that have faces. */
+  close_triangle(texture: number, face?: number): void {
+    if (face !== undefined) this.face_ids.push(face);
     this.texture_indices.push(texture);
     this.body_ids.push(Math.max(0, this.body_names.length - 1));
     if (this.texture_indices.length > max_triangles) throw new Error("The file has more than 3 million triangles. Simplify it first.");
@@ -68,6 +72,7 @@ export class SceneCollector {
       textures: this.textures,
       has_colour: this.has_colour,
       ...(this.body_names.length > 1 ? { body_ids: Uint16Array.from(this.body_ids), body_names: this.body_names } : {}),
+      ...(this.face_ids.length > 0 ? { face_ids: Uint32Array.from(this.face_ids) } : {}),
     };
   }
 }
@@ -147,6 +152,7 @@ function name_bodies(meshes: StepMesh[], root: StepNode): string[] {
 export function from_step_meshes(meshes: StepMesh[], root: StepNode = { name: "", meshes: [], children: [] }): SceneGeometry {
   const collector = new SceneCollector();
   const names = name_bodies(meshes, root);
+  let first_face = 0;
   for (const [number, mesh] of meshes.entries()) {
     collector.start_body(names[number]);
     const face_colours = new Map<number, [number, number, number]>();
@@ -155,14 +161,18 @@ export function from_step_meshes(meshes: StepMesh[], root: StepNode = { name: ""
     }
     if (mesh.color || face_colours.size > 0) collector.mark_coloured();
     const { array } = mesh.attributes.position;
+    // The STEP reader gives each face its own corners, so triangles with a common corner are one face.
+    const faces = new NumberGroups(array.length / 3);
+    mesh.index.array.forEach((vertex, index, all) => faces.join(vertex, all[index - (index % 3)]));
     for (let index = 0; index < mesh.index.array.length; index += 3) {
       const [red, green, blue] = (face_colours.get(index / 3) ?? mesh.color ?? [0.63, 0.65, 0.66]).map((value) => Math.round(value * 255));
       for (let corner = 0; corner < 3; corner++) {
         const vertex = 3 * mesh.index.array[index + corner];
         collector.add_corner(array[vertex], array[vertex + 1], array[vertex + 2], red, green, blue);
       }
-      collector.close_triangle(-1);
+      collector.close_triangle(-1, first_face + faces.find(mesh.index.array[index]));
     }
+    first_face += array.length / 3;
   }
   return collector.build();
 }

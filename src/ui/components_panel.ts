@@ -32,13 +32,15 @@ export class ComponentsPanel {
   load(components: ComponentInfo[], removed: Set<number>): void {
     this.selected.clear();
     this.removed = removed;
-    this.rows = components.map(({ name }, component) => {
+    this.rows = components.map(({ name, rgb }, component) => {
       const row = document.createElement("li");
       const pick = document.createElement("button");
       const restore = document.createElement("button");
       pick.type = restore.type = "button";
       pick.className = "pick";
-      pick.textContent = `${component + 1}. ${name}`;
+      const swatch = document.createElement("i");
+      swatch.style.background = `rgb(${rgb.join(",")})`;
+      pick.append(swatch, `${component + 1}. ${name}`);
       pick.addEventListener("click", () => this.toggle(component));
       restore.textContent = "Restore";
       restore.setAttribute("aria-label", `Restore ${name}`);

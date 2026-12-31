@@ -1,6 +1,8 @@
 import { Color, SRGBColorSpace, TextureLoader, Vector3 } from "three";
 import type { BufferGeometry, Material, Mesh, MeshStandardMaterial, Object3D } from "three";
 import { NumberGroups } from "../core/faces";
+import { import_step, name_bodies } from "./step_text";
+import type { StepMesh, StepNode } from "./step_text";
 import type { Axis, JointDefinition, RasterImage, SceneGeometry } from "../core/types";
 
 export const model_extensions = ["stl", "obj", "glb", "gltf", "step", "stp"];
@@ -112,44 +114,15 @@ export async function load_model(name: string, content: ArrayBuffer): Promise<Lo
   }
 }
 
-export interface StepNode {
-  name: string;
-  meshes: number[];
-  children: StepNode[];
-}
-
-interface StepMesh {
-  name?: string;
-  color?: [number, number, number];
-  attributes: { position: { array: number[] } };
-  index: { array: number[] };
-  brep_faces?: { first: number; last: number; color: [number, number, number] | null }[];
-}
-
 async function load_step(content: ArrayBuffer): Promise<SceneGeometry> {
   const [{ default: start_occt }, { default: wasm_url }] = await Promise.all([import("occt-import-js"), import("occt-import-js/dist/occt-import-js.wasm?url")]);
   const occt = await start_occt({ locateFile: () => wasm_url });
-  const result = occt.ReadStepFile(new Uint8Array(content), { linearUnit: "millimeter", linearDeflectionType: "bounding_box_ratio", linearDeflection: 0.001, angularDeflection: 0.5 });
-  if (!result.success) throw new Error("The STEP file could not be read.");
-  return from_step_meshes(result.meshes, result.root);
+  const { meshes, root, colour_names } = import_step(occt, new Uint8Array(content), { linearUnit: "millimeter", linearDeflectionType: "bounding_box_ratio", linearDeflection: 0.001, angularDeflection: 0.5 });
+  return from_step_meshes(meshes, root, colour_names);
 }
 
-/** A name for each mesh: the part in the assembly, then the body in the part. */
-function name_bodies(meshes: StepMesh[], root: StepNode): string[] {
-  const names = meshes.map(({ name }, index) => name || `Body ${index + 1}`);
-  const visit = (node: StepNode) => {
-    node.meshes.forEach((mesh, index) => {
-      if (!node.name) return;
-      const own = meshes[mesh].name;
-      names[mesh] = node.meshes.length === 1 ? node.name : `${node.name} / ${own && own !== node.name ? own : index + 1}`;
-    });
-    node.children.forEach(visit);
-  };
-  visit(root);
-  return names;
-}
-
-export function from_step_meshes(meshes: StepMesh[], root: StepNode = { name: "", meshes: [], children: [] }): SceneGeometry {
+/** The colours of the meshes are sRGB, 0..1. */
+export function from_step_meshes(meshes: StepMesh[], root: StepNode = { name: "", meshes: [], children: [] }, colour_names: Record<string, string> = {}): SceneGeometry {
   const collector = new SceneCollector();
   const names = name_bodies(meshes, root);
   let first_face = 0;
@@ -174,7 +147,7 @@ export function from_step_meshes(meshes: StepMesh[], root: StepNode = { name: ""
     }
     first_face += array.length / 3;
   }
-  return collector.build();
+  return { ...collector.build(), colour_names, ...(meshes.length === 1 && names[0] ? { body_names: names } : {}) };
 }
 
 function from_geometry(geometry: BufferGeometry): SceneGeometry {

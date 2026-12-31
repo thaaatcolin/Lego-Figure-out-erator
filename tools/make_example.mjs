@@ -2,24 +2,24 @@
  * Convert a STEP or STL file into a small example file for the app.
  * Run: node tools/make_example.mjs <input.step or input.stl> <output.bin> [detail]
  * Detail is the largest surface error as a part of the model size. The default is 0.002.
+ * Needs Node.js 22.18 or later. The colours are sRGB.
  * Layout after zlib: header length (uint32), header (JSON), indices (uint32), triangle colours (uint8), positions (int16).
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import start_occt from "occt-import-js";
+import { import_step } from "../src/input/step_text.ts";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 
 const [input, output, detail = "0.002"] = process.argv.slice(2);
 const content = readFileSync(input);
-const { root, meshes } = input.toLowerCase().endsWith(".stl") ? read_stl(content) : await read_step(content);
+const { root, meshes, colour_names } = input.toLowerCase().endsWith(".stl") ? read_stl(content) : await read_step(content);
 
 async function read_step(bytes) {
   const occt = await start_occt();
-  const result = occt.ReadStepFile(new Uint8Array(bytes), {
+  return import_step(occt, new Uint8Array(bytes), {
     linearUnit: "millimeter", linearDeflectionType: "bounding_box_ratio", linearDeflection: Number(detail), angularDeflection: 0.6,
   });
-  if (!result.success) throw new Error("The STEP file could not be read.");
-  return result;
 }
 
 /** An STL file repeats each corner, so equal corners become one vertex. */
@@ -38,7 +38,7 @@ function read_stl(bytes) {
     triangles.push(vertices.get(key));
   }
   const mesh = { name: "", attributes: { position: { array: positions } }, index: { array: triangles } };
-  return { root: { name: "", meshes: [0], children: [] }, meshes: [mesh] };
+  return { root: { name: "", meshes: [0], children: [] }, meshes: [mesh], colour_names: {} };
 }
 
 const palette = [];
@@ -61,7 +61,7 @@ const bodies = meshes.map(({ name, color, index, attributes, brep_faces }) => {
   return { name, vertices: attributes.position.array.length / 3, triangles: triangle_colours.length - first };
 });
 const strip = ({ name, meshes: own, children }) => ({ name, meshes: own, children: children.map(strip) });
-const header = Buffer.from(JSON.stringify({ step, palette: palette.map((key) => (key ? key.split(",").map(Number) : null)), bodies, root: strip(root) }));
+const header = Buffer.from(JSON.stringify({ step, palette: palette.map((key) => (key ? key.split(",").map(Number) : null)), bodies, root: strip(root), colour_names }));
 const padded = Buffer.concat([header, Buffer.alloc((4 - (header.length % 4)) % 4, " ")]);
 const length = Buffer.alloc(4);
 length.writeUInt32LE(padded.length);

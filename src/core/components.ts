@@ -1,3 +1,5 @@
+import { colours as catalog_colours } from "./catalog";
+import { ColourMatcher } from "./colour_match";
 import { NumberGroups } from "./faces";
 import type { SceneGeometry } from "./types";
 
@@ -10,7 +12,15 @@ export interface ComponentInfo {
   size: [number, number, number];
   low: [number, number, number];
   triangles: number;
+  /** Colour of the first triangle, 0..255. */
+  rgb: [number, number, number];
 }
+
+/** Colours closer than this on every channel (0..255) are one appearance. CAD files often have near copies of a colour. */
+const same_colour_limit = 4;
+/** A body with more appearances than this has shading or a photo, not separate materials. */
+const most_appearances = 40;
+const most_parts = 65_535;
 
 /** Copy some triangles into a new scene. The body numbers stay the same. */
 export function pick_triangles(scene: SceneGeometry, triangles: ArrayLike<number>): SceneGeometry {
@@ -22,17 +32,17 @@ export function pick_triangles(scene: SceneGeometry, triangles: ArrayLike<number
   return {
     ...scene,
     positions: pick(scene.positions, 9), colours: pick(scene.colours, 9), uvs: pick(scene.uvs, 6), texture_indices: pick(scene.texture_indices, 1),
-    body_ids: scene.body_ids && pick(scene.body_ids, 1), face_ids: scene.face_ids && pick(scene.face_ids, 1), paint: scene.paint && pick(scene.paint, 1),
+    body_ids: scene.body_ids && pick(scene.body_ids, 1), part_ids: scene.part_ids && pick(scene.part_ids, 1), face_ids: scene.face_ids && pick(scene.face_ids, 1), paint: scene.paint && pick(scene.paint, 1),
   };
 }
 
 /** Leave out the components that a person removed. */
 export function without_components(scene: SceneGeometry, removed: ReadonlySet<number>): SceneGeometry {
-  const { body_ids } = scene;
-  if (!body_ids || removed.size === 0) return scene;
+  const { part_ids } = scene;
+  if (!part_ids || removed.size === 0) return scene;
   const kept: number[] = [];
-  body_ids.forEach((body, triangle) => {
-    if (!removed.has(body)) kept.push(triangle);
+  part_ids.forEach((part, triangle) => {
+    if (!removed.has(part)) kept.push(triangle);
   });
   if (kept.length === 0) throw new Error("Every component is removed. Restore at least one component.");
   return pick_triangles(scene, kept);
@@ -54,10 +64,70 @@ export function corner_numbers(positions: Float32Array): Uint32Array {
 }
 
 /**
- * Give a scene separate components. Files such as STL hold one list of triangles without names.
- * Triangles that share a corner belong to the same component.
+ * Give a scene separate components.
+ * First come the bodies. A body with several appearances then becomes one component per appearance.
  */
 export function find_components(scene: SceneGeometry): SceneGeometry {
+  return find_parts(find_bodies(scene));
+}
+
+/** Divide the bodies by their colour and texture. A window and its frame can be faces of one solid. */
+function find_parts(scene: SceneGeometry): SceneGeometry {
+  const { positions, colours, texture_indices, body_ids } = scene;
+  const triangles = positions.length / 9;
+  const body_names = scene.body_names ?? ["Model"];
+  interface Appearance {
+    texture: number;
+    rgb: number[];
+    triangles: number;
+  }
+  const appearances = body_names.map((): Appearance[] => []);
+  const local = new Uint16Array(triangles);
+  for (let triangle = 0; triangle < triangles; triangle++) {
+    const found = appearances[body_ids?.[triangle] ?? 0];
+    if (found.length > most_appearances) continue;
+    const texture = texture_indices[triangle] ?? -1;
+    // The first corner stands for the triangle. Colours inside a texture do not count.
+    const rgb = [0, 1, 2].map((channel) => colours[9 * triangle + channel]);
+    let index = found.findIndex((other) => other.texture === texture && (texture >= 0 || rgb.every((value, channel) => Math.abs(value - other.rgb[channel]) <= same_colour_limit)));
+    if (index < 0) index = found.push({ texture, rgb, triangles: 0 }) - 1;
+    found[index].triangles++;
+    local[triangle] = index;
+  }
+  const part_names: string[] = [];
+  const first_part = appearances.map((found, body) => {
+    const first = part_names.length;
+    if (found.length < 2 || found.length > most_appearances) part_names.push(body_names[body]);
+    else {
+      const names = found.map((appearance) => appearance_name(appearance, scene.colour_names));
+      names.forEach((name, index) => {
+        const copies = names.filter((other) => other === name).length;
+        const number = names.slice(0, index + 1).filter((other) => other === name).length;
+        part_names.push(`${name}${copies > 1 ? ` ${number}` : ""} (${body_names[body]})`);
+      });
+    }
+    return first;
+  });
+  if (part_names.length < 2 || part_names.length > most_parts) return scene.body_ids ? { ...scene, part_ids: scene.body_ids, part_names: scene.body_names } : scene;
+  const is_divided = appearances.map((found) => found.length <= most_appearances);
+  return {
+    ...scene, part_names,
+    part_ids: Uint16Array.from({ length: triangles }, (_, triangle) => {
+      const body = body_ids?.[triangle] ?? 0;
+      return first_part[body] + (is_divided[body] ? local[triangle] : 0);
+    }),
+  };
+}
+
+const catalog_matcher = new ColourMatcher(catalog_colours.map((_, colour) => colour));
+
+function appearance_name({ texture, rgb }: { texture: number; rgb: number[] }, names: Record<string, string> = {}): string {
+  if (texture >= 0) return "Texture";
+  return names[rgb.join(",")] ?? catalog_colours[catalog_matcher.match(rgb[0], rgb[1], rgb[2])].name;
+}
+
+/** Files such as STL hold one list of triangles without names. Triangles that share a corner belong to the same body. */
+function find_bodies(scene: SceneGeometry): SceneGeometry {
   if (scene.body_ids) return scene;
   const corners = corner_numbers(scene.positions);
   const triangles = corners.length / 3;
@@ -78,13 +148,14 @@ export function find_components(scene: SceneGeometry): SceneGeometry {
 }
 
 export function list_components(scene: SceneGeometry): ComponentInfo[] {
-  const names = scene.body_names ?? ["Model"];
+  const names = scene.part_names ?? ["Model"];
   const low = names.map((): [number, number, number] => [Infinity, Infinity, Infinity]);
   const high = names.map((): [number, number, number] => [-Infinity, -Infinity, -Infinity]);
   const triangles = names.map(() => 0);
+  const colours = names.map((): ComponentInfo["rgb"] => [160, 165, 169]);
   for (let triangle = 0; triangle * 9 < scene.positions.length; triangle++) {
-    const body = scene.body_ids?.[triangle] ?? 0;
-    triangles[body]++;
+    const body = scene.part_ids?.[triangle] ?? 0;
+    if (triangles[body]++ === 0) colours[body] = [...scene.colours.subarray(9 * triangle, 9 * triangle + 3)] as ComponentInfo["rgb"];
     for (let index = 0; index < 9; index++) {
       const value = scene.positions[triangle * 9 + index];
       const axis = index % 3;
@@ -93,7 +164,7 @@ export function list_components(scene: SceneGeometry): ComponentInfo[] {
     }
   }
   return names.map((name, body) => ({
-    name: name || `Component ${body + 1}`, triangles: triangles[body], low: low[body],
+    name: name || `Component ${body + 1}`, triangles: triangles[body], rgb: colours[body], low: low[body],
     size: low[body].map((value, axis) => Math.max(0, high[body][axis] - value)) as [number, number, number],
   }));
 }

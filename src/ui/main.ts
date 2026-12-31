@@ -53,7 +53,7 @@ const locks = [
 /** The examples travel as text inside a script, because some hosts do not serve .bin files. */
 /** The thin walls of the box do not hold together in a smaller build. */
 const model_examples: Record<string, { load: () => Promise<{ default: string }>; name: string; up: UpAxis; least_pieces?: number }> = {
-  cybertruck: { load: () => import("../examples/cybertruck.bin?inline"), name: "Cybertruck", up: "y" },
+  cybertruck: { load: () => import("../examples/cybertruck.bin?inline"), name: "Cybertruck", up: "z" },
   airstream: { load: () => import("../examples/airstream.bin?inline"), name: "Airstream", up: "y" },
   waverunner: { load: () => import("../examples/waverunner.bin?inline"), name: "Waverunner", up: "y" },
   cooler: { load: () => import("../examples/cooler.bin?inline"), name: "Coleman cooler", up: "y" },
@@ -177,7 +177,7 @@ function update_visibility(): void {
   document.querySelectorAll<HTMLElement>("[data-hide]").forEach((node) => (node.hidden = holds(node.dataset.hide!)));
   element("proportions_field").hidden = !locks.some(({ lock }) => parameters[lock]);
   element("joints_section").hidden = opened?.type !== "scene" || (opened.scene.body_names?.length ?? 0) < 2;
-  element("components_section").hidden = opened?.type !== "scene" || (opened.scene.body_names?.length ?? 0) < 2;
+  element("components_section").hidden = opened?.type !== "scene" || (opened.scene.part_names?.length ?? 0) < 2;
   element("paint_section").hidden = opened?.type !== "scene" || current_view !== "source";
   element("bricks_section").hidden = !result || current_view !== "model";
   element("palette_hint").hidden = result !== undefined;
@@ -491,7 +491,7 @@ function show_source_stats(): void {
   if (!opened) return write_stats([]);
   if (opened.type === "image") return write_stats([["Picture", `${opened.image.width} × ${opened.image.height} pixels`]]);
   const { size } = measure_source(opened);
-  const total = opened.scene.body_names?.length ?? 1;
+  const total = opened.scene.part_names?.length ?? 1;
   write_stats([
     ["Components", opened.removed.size > 0 ? `${total - opened.removed.size} of ${total}` : String(total)],
     ["Size in the file W × D × H", size.map((value) => value.toLocaleString("en-US", { maximumSignificantDigits: 4 })).join(" × ")],

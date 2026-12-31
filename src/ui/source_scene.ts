@@ -52,7 +52,7 @@ export class SourceScene {
     }));
     this.materials = make(false);
     this.selected_materials = make(true);
-    this.components = split_by_body(source).map((triangles) => make_component(source, triangles, this.materials));
+    this.components = split_by_part(source).map((triangles) => make_component(source, triangles, this.materials));
     this.components.forEach((mesh, body) => {
       mesh.userData.body = body;
       if (mesh.geometry.getAttribute("position").count > 0) this.holder.add(mesh);
@@ -68,7 +68,7 @@ export class SourceScene {
     if (!source?.paint || !drawn_paint) return;
     const changed = new Set<number>();
     source.paint.forEach((colour, triangle) => {
-      if (colour !== drawn_paint[triangle]) changed.add(source.body_ids?.[triangle] ?? 0);
+      if (colour !== drawn_paint[triangle]) changed.add(source.part_ids?.[triangle] ?? 0);
     });
     drawn_paint.set(source.paint);
     for (const body of changed) {
@@ -129,9 +129,9 @@ export class SourceScene {
   }
 }
 
-function split_by_body({ body_ids, body_names, positions }: SceneGeometry): number[][] {
-  const lists: number[][] = Array.from({ length: body_names?.length ?? 1 }, () => []);
-  for (let triangle = 0; triangle * 9 < positions.length; triangle++) lists[body_ids?.[triangle] ?? 0].push(triangle);
+function split_by_part({ part_ids, part_names, positions }: SceneGeometry): number[][] {
+  const lists: number[][] = Array.from({ length: part_names?.length ?? 1 }, () => []);
+  for (let triangle = 0; triangle * 9 < positions.length; triangle++) lists[part_ids?.[triangle] ?? 0].push(triangle);
   return lists;
 }
 

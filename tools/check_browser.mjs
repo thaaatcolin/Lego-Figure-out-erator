@@ -76,6 +76,15 @@ async function vehicle(page) {
   await page.locator("#components .pick").first().click();
   const selected = page.locator('#material_choices button[aria-pressed="true"]');
   assert.deepEqual(await selected.allTextContents(), ["Stainless Steel"]);
+  for (const width of [320, 1350]) {
+    await page.setViewportSize({ width, height: 865 });
+    assert(await page.locator("#apply_detail").evaluate(button => {
+      const box = button.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(button);
+      return text.getBoundingClientRect().right < box.right - 4 && box.right <= innerWidth;
+    }), "Apply label fits the detail controls at " + width + "px");
+  }
   assert.deepEqual(await page.locator("#paint_picker .colour_tabs button").allTextContents(),
     ["All", "Neutral", "Warm", "Cool", "Transparent"]);
   await page.locator("#paint_picker .colour_tabs button").last().click();

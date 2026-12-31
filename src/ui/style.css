@@ -21,7 +21,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; pad
 h1 { margin: 0; font-size: 24px; line-height: 1.1; }
 h1 img { display: block; width: clamp(168px, 17vw, 242px); height: auto; border-radius: 6px; }
 #select_mode label { padding-inline: 6px; }
-#detail_controls select { flex: 2 1 174px; }
+#detail_controls select { flex: 1 1 160px; }
+#detail_controls button { flex: 0 0 auto; }
 #material_choices:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; }
 #material_choices button { min-height: 34px; padding: 4px 8px; font-size: 14px; }
 #material_choices button[aria-pressed="true"] { color: var(--panel); background:var(--ink); }

@@ -38,11 +38,15 @@ In **Source**, **Material** is the default. Click the surface you want, then cho
 - In **Components**, choose **Select matches** to extend a selection to similarly shaped bodies. Use **Rename and group** to rename a component, create a group from a selection, or choose a destination and **Move selection**. Grouping organizes the list. It keeps each body's geometry and materials intact.
 - **Remove** excludes whole bodies from generation. Use **Restore** or **Restore all** to bring them back.
 
-![Only the truck's steel is painted red. Glass, trim, tires and lights retain their own colors.](docs/images/materials.png)
+| 1. Select Stainless Steel in Material mode | 2. Choose a red swatch |
+|---|---|
+| ![Only the truck’s steel panels are highlighted in orange.](docs/images/material-selection.png) | ![After painting, the windows, trim, tires and lights retain their own colors.](docs/images/materials.png) |
 
 To recolor individual pieces, select them in **Brick model** and choose a color. Only available part and color combinations are applied. Rebuilding reapplies edits where the same part still occupies the same position and orientation. For wider changes, use **Colors in this build**.
 
 Choose **Save project** to write a local `.foe` file. **Open project** restores the editable geometry or image, selections, paint, detail settings, groups, removed components, joints, build settings and inventory. A previously generated build is regenerated. The file contains the source geometry, so share it only with people who should have it.
+
+You can move a project between the website and the offline edition. Drag its `.foe` file into the other app to open it. The source travels with the project, even when the receiving app has a different set of examples.
 
 ## Use specialized parts
 

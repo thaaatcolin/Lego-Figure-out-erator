@@ -255,37 +255,4 @@ input[type="text"] { min-height: 44px; width: 100%; border: 1px solid var(--line
 /* The controls stand below the picture, not over it. */
 #stage:has(.stage_controls:not([hidden])) #canvas { height: calc(100% - 96px); }
 @media (max-width: 1000px) { #step_scope { flex-basis: 100%; } }
-@media (max-width: 860px) {
-  #comparison { flex: none; padding: 12px; }
-  #compare_images { flex: none; height: 34vh; }
-  .compare_actions button { flex: 1 1 125px; font-size: 14px; }
-  .compare_toolbar label { flex-basis: 96px; }
-  .compare_toolbar select { padding-inline: 4px; font-size: 14px; }
-  html, body { height: auto; }
-  main { display: flex; flex-direction: column; }
-  #views { order: -1; }
-  #generate_bar { position: sticky; bottom: 0; border-right: 0; padding-inline: 16px; z-index: 2; }
-  form { border-right: 0; border-top: 1px solid var(--line); }
-  #stage { flex: none; height: 56vh; min-height: 340px; }
-  #parts_view { max-height: 56vh; flex: none; }
-  header, form, footer { padding-inline: 16px; }
-  nav { display: grid; grid-template-columns: repeat(6, 1fr); width: 100%; }
-  nav button { padding-inline: 3px; font-size: 14px; }
-  .stage_controls { position: static; border-radius: 0; }
-  #stage:has(.stage_controls:not([hidden])) { height: auto; min-height: 0; padding-top: 50vh; }
-  #stage:has(.stage_controls:not([hidden])) #canvas { height: 50vh; }
-  #step_label { font-size: 36px; }
-  #motion { position: static; width: auto; border-radius: 0; border-top: 1px solid var(--line); }
-  #stage:has(#motion:not([hidden])) { height: auto; min-height: 0; padding-top: 50vh; }
-  #stage:has(#motion:not([hidden])) #canvas { height: 50vh; }
-  #step_parts img { width: 44px; height: 44px; }
-  #export_row > * { flex: 1 1 200px; }
-}
-@media (max-width: 625px) {
-  header { gap: 5px 12px; padding: 6px 12px; }
-  h1 img { width: min(42vw, 168px); }
-  nav { grid-template-columns: repeat(3, 1fr); gap: 2px 4px; }
-  nav button { min-height: 40px; }
-  #source_hint { top: 10px; left: 10px; max-width: calc(100% - 20px); padding: 6px 8px; font-size: 14px; }
-}
 @media (max-width: 600px) { table { font-size: 13px; } td img { width: 32px; height: 32px; margin-right: 4px; } td i { display: none; } }

@@ -414,7 +414,7 @@ export class Viewer {
   private is_source = false;
   private frame_request = 0;
   private shown: { ids: number[]; highlighted: ReadonlySet<number> } = { ids: [], highlighted: new Set() };
-  private aimed: { boxes: () => Iterable<Corners>; padding: number } | undefined;
+  private aimed: { boxes: () => Iterable<Corners>; padding: number; center: Vector3 } | undefined;
 
   constructor(private readonly canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -510,9 +510,10 @@ export class Viewer {
   }
 
   private aim_at(boxes: () => Iterable<Corners>, direction: Vector3, padding: number): void {
-    this.aimed = { boxes, padding };
     const { clientWidth, clientHeight } = this.canvas;
-    this.controls.target.copy(frame_boxes(this.camera, boxes, direction, clientWidth / Math.max(1, clientHeight), padding));
+    const center = frame_boxes(this.camera, boxes, direction, Math.max(1, clientWidth) / Math.max(1, clientHeight), padding);
+    this.aimed = { boxes, padding, center };
+    this.controls.target.copy(center);
     this.controls.update();
     this.request_frame();
   }
@@ -525,7 +526,17 @@ export class Viewer {
     if (this.film) {
       this.film.set_aspect(clientWidth / clientHeight);
       this.request_frame();
-    } else if (this.aimed) this.aim_at(this.aimed.boxes, this.direction(), this.aimed.padding);
+    } else if (this.aimed) {
+      // Keep a close-up in place while a tool opens, the phone turns, or the keyboard appears.
+      const zoom = this.camera.zoom;
+      const offset = this.controls.target.clone().sub(this.aimed.center);
+      this.aim_at(this.aimed.boxes, this.direction(), this.aimed.padding);
+      this.controls.target.add(offset);
+      this.camera.position.add(offset);
+      this.camera.zoom = zoom;
+      this.camera.updateProjectionMatrix();
+      this.controls.update();
+    }
   }
 
   request_frame(): void {

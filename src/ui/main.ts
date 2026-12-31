@@ -25,6 +25,7 @@ import { Comparison } from "./comparison";
 import type { ComparisonBuild } from "./comparison";
 import { JointsPanel } from "./joints_panel";
 import { MotionPanel } from "./motion_panel";
+import { setup_mobile } from "./mobile";
 import { PaintPanel } from "./paint_panel";
 import { PalettePanel } from "./palette_panel";
 import { save_file } from "./save_file";
@@ -87,6 +88,7 @@ let is_current = false;
 let is_running = false;
 let worker: Worker | undefined;
 let should_aim = true;
+let mobile: ReturnType<typeof setup_mobile> | undefined;
 
 /** Piece target from before an example that needs more pieces. */
 let target_before_example: number | undefined;
@@ -242,6 +244,7 @@ function draw_generate_bar(): void {
     }
   }
   element("generate_note").textContent = notes.join(" ");
+  mobile?.sync();
 }
 
 /** Number of pieces for a source with set dimensions. */
@@ -301,6 +304,7 @@ function stop_engine(): void {
 
 function start_engine(): void {
   if (!opened || reading_step) return;
+  mobile?.close();
   // A running job works with old settings, so stop it.
   worker?.terminate();
   started = performance.now();
@@ -434,6 +438,7 @@ function show_view(view: ViewName): void {
 function show_footer(view: ViewName): void {
   if (view === "source" || !result) show_source_stats();
   else show_stats(result);
+  mobile?.sync();
 }
 
 function load_source(file: OpenedFile): void {
@@ -645,6 +650,8 @@ function write_notes(lines: string[]): void {
 // ---------- Files ----------
 
 function open_source(next: OpenedFile, project?: Project): void {
+  mobile?.close();
+  show_error("");
   ++load_id;
   pinned = undefined;
   comparison.reset();
@@ -691,6 +698,7 @@ function open_source(next: OpenedFile, project?: Project): void {
 }
 
 function project_message(message: string): void {
+  element("mobile_project_status").textContent = message;
   element("project_status").textContent = message;
   element("project_status").hidden = !message;
 }
@@ -984,6 +992,7 @@ function show_palette(): void {
 function mark_selection(): void {
   if (opened?.type !== "scene") return;
   viewer.source.mark(paint_panel.marked_bodies, opened.removed, paint_panel.faces);
+  mobile?.sync();
   if (current_view === "source") viewer.request_frame();
   else if (components_panel.selected.size > 0) show_view("source");
 }
@@ -1131,18 +1140,35 @@ element("generate").addEventListener("click", () => {
 
 element("select_mode").addEventListener("change", () => show_view("source"));
 
-/** Bring the colors into view beside the picture. On a narrow screen this would push the picture away. */
 function show_picker(id: string): void {
-  if (matchMedia("(min-width: 861px)").matches) element(id).scrollIntoView({ block: "nearest" });
+  if (!mobile?.pick()) element(id).scrollIntoView({ block: "nearest" });
 }
 
-// A click selects a component, a face or a brick. A drag turns the view.
-let press: { x: number; y: number } | undefined;
+// A drag, pinch or interrupted gesture must never paint, even if it ends
+// where it started. Let the viewer handle rotation and zoom independently.
+let press: { id: number; x: number; y: number } | undefined;
+let tap: { x: number; y: number } | undefined;
 const stage_canvas = element<HTMLCanvasElement>("canvas");
-stage_canvas.addEventListener("pointerdown", ({ clientX, clientY }) => (press = { x: clientX, y: clientY }));
-stage_canvas.addEventListener("pointerup", ({ clientX, clientY }) => {
-  if (!press) return;
-  if (Math.hypot(clientX - press.x, clientY - press.y) > 5) return;
+stage_canvas.addEventListener("pointerdown", ({ isPrimary, button, pointerId, clientX, clientY }) => {
+  tap = undefined;
+  press = isPrimary && button === 0 ? { id: pointerId, x: clientX, y: clientY } : undefined;
+});
+stage_canvas.addEventListener("pointercancel", () => tap = press = undefined);
+stage_canvas.addEventListener("pointermove", ({ pointerId, clientX, clientY }) => {
+  if (press && (pointerId !== press.id || Math.hypot(clientX - press.x, clientY - press.y) > 5)) press = undefined;
+});
+stage_canvas.addEventListener("pointerup", ({ pointerId, clientX, clientY }) => {
+  const start = press;
+  press = undefined;
+  if (!start || pointerId !== start.id || Math.hypot(clientX - start.x, clientY - start.y) > 5) return;
+  tap = { x: clientX, y: clientY };
+});
+// Changing the layout at pointerup lets the browser's follow-up click land
+// on an unrelated button in the newly opened panel.
+stage_canvas.addEventListener("click", () => {
+  if (!tap) return;
+  const { x: clientX, y: clientY } = tap;
+  tap = undefined;
   if (current_view === "model" && result) {
     const piece = viewer.piece_at(clientX, clientY);
     if (piece === undefined) bricks_panel.clear_selection();
@@ -1210,7 +1236,7 @@ element("step_back").addEventListener("click", () => show_page(page_index - 1));
 element("step_next").addEventListener("click", () => show_page(page_index + 1));
 element<HTMLInputElement>("step_slider").addEventListener("input", ({ target }) => show_page((target as HTMLInputElement).valueAsNumber - 1));
 window.addEventListener("keydown", ({ key, target }) => {
-  if (element<HTMLDialogElement>("library").open) return;
+  if (element<HTMLDialogElement>("library").open || document.documentElement.dataset.panel) return;
   if (current_view === "source" && (key === "Delete" || key === "Backspace") && !(target as HTMLElement).matches("input, select, textarea")) components_panel.remove_selected();
   if (current_view !== "steps" || (target as HTMLElement).matches("input, select, textarea")) return;
   if (key === "ArrowLeft") show_page(page_index - 1);
@@ -1218,5 +1244,18 @@ window.addEventListener("keydown", ({ key, target }) => {
 });
 listen_to_exports();
 setup_library(part_image, () => parameters.inventory, change_inventory, () => result?.bom ?? []);
+mobile = setup_mobile(
+  () => ({
+    view: current_view, file: opened?.name, picture: opened?.type === "image",
+    pieces: result?.model.pieces.length, cost: result?.cost, pending: !is_current,
+    cancel: !!reading_step, running: is_running, settings: parameters, materials: paint_panel.material_count,
+    selection: paint_panel.mode === "faces" ? "face" : paint_panel.mode === "materials" ? "material" : "body",
+  }),
+  show_view,
+  () => {
+    if (current_view === "source" && opened?.type === "scene") viewer.aim_source(viewer.direction());
+    if (current_view === "model" && result) viewer.aim(all_ids(), viewer.direction());
+  },
+);
 write_controls();
 open_sample("duck");

@@ -29,6 +29,15 @@ Your models and collections stay in your browser. To work without a connection, 
 
 The working grid is one stud wide and one plate high (8 × 8 × 3.2 mm). Very small features may disappear or occupy a full cell. Increase the target for more detail. **Lock** keeps a dimension on the build grid. Clear **Keep proportions** to let other dimensions change. The limit is 96 inches on each axis. Large builds can use more than 1 GB of memory.
 
+## Use the phone layout
+
+**Files**, **Edit**, **Settings** and **Generate** stay within reach at the bottom. In portrait, swipe up on the panel title or use the arrow to expand it. Swipe down or tap **×** to close it. Turn the phone sideways for a panel beside the model.
+
+- Drag to turn the model and pinch to zoom. Tap the framing icon to fit the model again.
+- Tap a surface to open its colors. The material name opens the list for that body. Choose **Detail** to preserve a feature or opening. **Edit → Components** opens the body list and grouping tools.
+- Tap the target beside the information button to change the size or budget. Open **Settings** for the parts library, colors, structure, joints and inventory.
+- After generation, switch views along the top. Tap the piece count to read build notes. **Export** saves the project, instructions or parts files. **Video** has its own save button.
+
 ## Edit bodies, materials and faces
 
 In **Source**, **Material** is the default. Click the surface you want, then choose a color from **All**, **Neutral**, **Warm**, **Cool** or **Transparent**. On a multi-material solid you can toggle individual materials in the list. Selecting a component in the sidebar picks its largest material by surface area. For the truck, choose **Stainless Steel** to leave the glass and black trim alone.
@@ -94,7 +103,7 @@ Use Node.js 22.12 or later and run `npm ci`. See [Architecture](docs/architectur
 | `npm run dev` | Start a local development server |
 | `npm test` | Check geometry, layouts, exports, edits and examples |
 | `npm run build` | Type-check and build the website and standalone HTML in `dist/` |
-| `npm run test:browser` | Exercise the production website and offline file in installed Google Chrome |
+| `npm run test:browser` | Exercise the website and offline file in installed Google Chrome, including touch gestures and changes in screen orientation |
 
 [The GitHub Actions workflow](.github/workflows/pages.yml) checks pull requests. A successful push to `main` also publishes `dist/` to GitHub Pages. Set **Settings → Pages → Source** to **GitHub Actions**.
 

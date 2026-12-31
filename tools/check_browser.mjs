@@ -5,14 +5,18 @@ import { pathToFileURL } from "node:url";
 import { strFromU8, unzipSync } from "fflate";
 import { chromium } from "playwright-core";
 import { preview } from "vite";
+import { check_mobile } from "./check_mobile.mjs";
 
 const server = await preview({ preview: { host: "127.0.0.1", port: 0, open: false }, logLevel: "error" });
 const address = server.resolvedUrls.local[0];
 const errors = [];
 let browser;
 
-async function open(url) {
-  const page = await browser.newPage({ viewport: { width: 1350, height: 865 }, locale: "en-US" });
+async function open(url, mobile = false) {
+  const page = await browser.newPage({
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1350, height: 865 },
+    isMobile: mobile, hasTouch: mobile, locale: "en-US",
+  });
   page.on("pageerror", error => errors.push(error.message));
   await page.route(/^https?:/, route => {
     const request = route.request().url();
@@ -78,6 +82,12 @@ async function vehicle(page) {
   assert.deepEqual(await selected.allTextContents(), ["Stainless Steel"]);
   for (const width of [320, 1350]) {
     await page.setViewportSize({ width, height: 865 });
+    await page.waitForSelector(width === 320 ? "html.mobile" : "html:not(.mobile)");
+    if (width === 320) {
+      await page.locator("#mobile_edit").click();
+      await page.locator("#mobile_detail").click();
+    }
+    await page.locator("#apply_detail").scrollIntoViewIfNeeded();
     assert(await page.locator("#apply_detail").evaluate(button => {
       const box = button.getBoundingClientRect();
       const text = document.createRange();
@@ -162,6 +172,7 @@ try {
   browser = await chromium.launch({ channel: "chrome", headless: true, args: ["--enable-unsafe-swiftshader"] });
   await vehicle(await open(address));
   const offline = pathToFileURL("dist/Figure-out-erato.html").href;
+  await check_mobile(await open(offline, true));
   for (const key of ["box", "cooler"]) await container(await open(offline), key);
   assert.deepEqual(errors, []);
   console.log("Production website and standalone browser checks passed.");

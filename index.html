@@ -4,15 +4,17 @@
 <meta charset="utf-8">
 <title>Figure-out-erato brick builder</title>
 <meta name="description" content="A brick model generator. A person opens a photo, STL, OBJ, GLB or STEP file and gets a buildable LEGO-compatible model, a parts list for BrickLink, step-by-step building instructions as a PDF, and a timelapse video of the build. The page has design controls on the left and a large 3D view with yellow accents. Also known as a brick converter, voxel-to-brick tool or MOC designer.">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="/src/ui/style.css">
+<link rel="stylesheet" href="/src/ui/mobile.css">
 </head>
 <body>
 <header>
   <h1><img src="/docs/images/banner.svg" alt="Figure-out-erato" width="1280" height="420"></h1>
   <p id="file_name"></p>
+  <button id="mobile_export" class="mobile_only" aria-controls="mobile_panel" data-icon="download"><span>Save</span></button>
   <nav role="tablist" aria-label="Views">
     <button role="tab" id="tab_source" aria-controls="stage" aria-selected="true">Source</button>
     <button role="tab" id="tab_model" aria-controls="stage" aria-selected="false" disabled>Brick model</button>
@@ -24,7 +26,7 @@
 </header>
 <main>
   <form id="controls" autocomplete="off">
-    <section>
+    <section id="source_section">
       <h2>Source</h2>
       <label class="drop" id="drop_zone" for="file_input"><strong>Open a picture or 3D file</strong><span>PNG, JPG, WebP, STL, OBJ, GLB, STEP</span></label>
       <input type="file" id="file_input" class="visually_hidden" accept=".foe,.png,.jpg,.jpeg,.webp,.gif,.bmp,.stl,.obj,.glb,.gltf,.step,.stp">
@@ -34,6 +36,7 @@
         <input type="file" id="project_input" class="visually_hidden" accept=".foe">
       </div>
       <p class="hint" role="status" id="project_status" hidden></p>
+      <h3 class="mobile_only">Examples</h3>
       <div class="row" id="samples">
         <button type="button" data-sample="duck">Duck</button>
         <button type="button" data-sample="house">House</button>
@@ -106,6 +109,8 @@
       </div>
       <label class="field" id="face_angle_field" hidden><span>A face ends at an edge sharper than <output id="face_angle_value"></output></span><input type="range" id="face_angle" min="1" max="60" step="1" value="25"></label>
       <p class="hint" id="paint_status" role="status"></p>
+      <button type="button" class="mobile_only" id="mobile_materials" aria-expanded="false" aria-controls="material_choices" data-icon="down"><span>Browse materials</span></button>
+      <button type="button" class="mobile_only" id="mobile_detail" aria-expanded="false" aria-controls="detail_controls detail_status clear_detail" data-icon="layers">Detail</button>
       <div id="material_choices" hidden></div>
       <div class="row" id="detail_controls">
         <select id="detail_level" aria-label="Selected detail">
@@ -131,7 +136,7 @@
       <button type="button" id="select_same_colour">Select all in this color</button>
       <div class="row"><button type="button" id="clear_bricks">Clear selection</button><button type="button" id="undo_bricks">Undo</button></div>
     </section>
-    <section>
+    <section id="size_section">
       <h2>Size and budget</h2>
       <fieldset class="segments"><legend>Set the size by</legend>
         <label><input type="radio" name="sizing" value="pieces">Pieces</label>
@@ -149,7 +154,7 @@
         <p class="hint">The largest build is 96 × 96 × 96 in (2,438 mm).</p>
       </div>
     </section>
-    <section>
+    <section id="pieces_section">
       <h2>Pieces</h2>
       <button type="button" id="open_library">Browse parts library</button>
       <fieldset class="segments"><legend>Detail</legend>
@@ -180,7 +185,7 @@
         <p class="hint">Rebrickable CSV, BrickLink inventory or wanted-list XML, Pick a Brick CSV, or this app’s parts-list.csv. Use quantities you own. A new import replaces the list. The list stays on this device and is included in saved projects.</p>
       </details>
     </section>
-    <section>
+    <section id="colors_section">
       <h2>Colors</h2>
       <fieldset class="segments"><legend>Palette</legend>
         <label><input type="radio" name="colour_mode" value="full">Full</label>
@@ -198,7 +203,7 @@
       <ul id="joints"></ul>
       <button type="button" id="add_joint">Add a joint</button>
     </section>
-    <section>
+    <section id="structure_section">
       <h2>Structure</h2>
       <fieldset class="segments"><legend>Core</legend>
         <label><input type="radio" name="hollow" value="true">Hollow</label>
@@ -219,7 +224,47 @@
     <a id="offline_link" download="Figure-out-erato.html" href="./Figure-out-erato.html">Download the offline app</a>
     <p class="legal">LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize or endorse this app. Part data from Rebrickable.</p>
   </form>
-  <div id="generate_bar"><p id="generate_note" role="status"></p><button type="button" class="primary" id="generate">Generate the model</button></div>
+  <div id="mobile_summary" class="mobile_only">
+    <button id="mobile_info" aria-controls="mobile_panel" data-icon="info"><span>Details</span></button>
+    <button id="mobile_size" aria-controls="mobile_panel" data-icon="size"><span>Size and budget</span></button>
+  </div>
+  <div id="mobile_panel" class="mobile_only" role="region" aria-labelledby="mobile_title" hidden>
+    <div id="mobile_handle">
+      <button id="mobile_back" aria-label="Back to settings" data-icon="back" hidden></button>
+      <h2 id="mobile_title" tabindex="-1"></h2>
+      <div id="mobile_editor" role="group" aria-label="Editing tools" hidden>
+        <button data-edit="paint">Paint</button>
+        <button data-edit="components">Components</button>
+        <button data-edit="orientation">Orient</button>
+        <button data-edit="bricks">Paint bricks</button>
+        <button data-edit="source">Edit source</button>
+      </div>
+      <button id="mobile_expand" aria-label="Expand panel" data-icon="up"></button>
+      <button id="mobile_close" aria-label="Close panel" data-icon="close"></button>
+    </div>
+    <div id="mobile_scroll">
+      <div id="mobile_settings" hidden>
+        <button data-setting="size" data-icon="size">Size and budget</button>
+        <button data-setting="pieces" data-icon="model">Pieces</button>
+        <button data-setting="colors" data-icon="paint">Colors</button>
+        <button data-setting="structure" data-icon="layers">Structure</button>
+        <button data-setting="joints" data-icon="motion">Moving parts</button>
+        <button data-setting="inventory" data-icon="parts">My parts</button>
+      </div>
+      <div id="mobile_download" hidden>
+        <button id="mobile_save" data-icon="files">Save project (.foe)</button>
+        <p class="hint">Includes the source, edits, settings and your parts collection.</p>
+        <p class="hint" id="mobile_project_status" role="status"></p>
+      </div>
+    </div>
+  </div>
+  <div id="generate_bar" role="group" aria-label="Builder tools">
+    <p id="generate_note" role="status"></p>
+    <button class="mobile_only" id="mobile_files" aria-controls="mobile_panel" data-icon="files">Files</button>
+    <button class="mobile_only" id="mobile_edit" aria-controls="mobile_panel" data-icon="edit">Edit</button>
+    <button class="mobile_only" id="mobile_options" aria-controls="mobile_panel" data-icon="settings">Settings</button>
+    <button type="button" class="primary" id="generate">Generate the model</button>
+  </div>
   <div id="views">
     <div id="comparison" hidden>
       <div class="compare_toolbar">
@@ -256,6 +301,8 @@
       <canvas id="canvas" aria-label="3D view of the brick model. Drag to turn it."></canvas>
       <canvas id="source_picture" aria-label="The source picture" hidden></canvas>
       <p id="source_hint" hidden></p>
+      <div class="mobile_only" id="mobile_quick"></div>
+      <button class="mobile_only" type="button" id="mobile_fit" data-icon="fit" aria-label="Fit model to view"></button>
       <div id="motion" hidden></div>
       <div id="lid_controls" class="stage_controls" hidden>
         <label for="lid_lift">Lift lid</label>

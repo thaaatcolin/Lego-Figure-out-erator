@@ -75,6 +75,10 @@ export class PaintPanel {
     return document.querySelector<HTMLInputElement>('input[name="select_mode"]:checked')!.value as SelectMode;
   }
 
+  get material_count(): number {
+    return this.chosen.size;
+  }
+
   get marked_bodies(): Set<number> {
     return this.mode === "components" ? this.components.selected : new Set();
   }

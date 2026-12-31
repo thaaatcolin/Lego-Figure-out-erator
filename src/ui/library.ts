@@ -141,7 +141,8 @@ export function setup_library(
     scope.value = collection && stock().length ? "collection" : "all";
     list();
     dialog.showModal();
-    search.focus();
+    // Don't cover the parts list with the on-screen keyboard on entry.
+    if (!document.documentElement.classList.contains("mobile")) search.focus();
   }
   get("open_library").onclick = () => open(false);
   get("edit_stock").onclick = () => open(true);

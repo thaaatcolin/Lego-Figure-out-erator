@@ -14,9 +14,11 @@ import type { UpAxis } from "../input/load_model";
 import { read_example } from "../input/load_example";
 import { attach_text, make_book, make_build_order, make_pages, shown_pieces } from "./book";
 import type { BookPage, BuildOrder } from "./book";
+import { BricksPanel } from "./bricks_panel";
 import { ComponentsPanel } from "./components_panel";
 import { JointsPanel } from "./joints_panel";
 import { MotionPanel } from "./motion_panel";
+import { PaintPanel } from "./paint_panel";
 import { PalettePanel } from "./palette_panel";
 import { save_file } from "./save_file";
 import { TimelapsePanel } from "./timelapse_panel";
@@ -177,6 +179,8 @@ function update_visibility(): void {
   element("proportions_field").hidden = !locks.some(({ lock }) => parameters[lock]);
   element("joints_section").hidden = opened?.type !== "scene" || (opened.scene.body_names?.length ?? 0) < 2;
   element("components_section").hidden = opened?.type !== "scene" || (opened.scene.body_names?.length ?? 0) < 2;
+  element("paint_section").hidden = opened?.type !== "scene" || current_view !== "source";
+  element("bricks_section").hidden = !result || current_view !== "model";
   element("palette_hint").hidden = result !== undefined;
   element("reset_palette").hidden = parameters.colour_swaps.length === 0;
   element("image_options").hidden = opened?.type !== "image";
@@ -205,6 +209,8 @@ function draw_generate_bar(): void {
   button.classList.toggle("primary", is_running || !is_current);
   button.disabled = !opened;
   const notes: string[] = [];
+  const painted = bricks_panel.painted.size;
+  if (!is_running && painted > 0) notes.push(`A new build does not keep the colors of the ${painted === 1 ? "brick" : `${painted.toLocaleString("en-US")} bricks`} that you painted.`);
   if (!is_running && result && !is_current) notes.push("The settings changed. Generate again to update the build.");
   if (!is_running && !is_current) {
     const pieces = estimate_pieces();
@@ -248,7 +254,7 @@ function measure_source(file: OpenedScene): { size: number[]; area: number } {
 }
 
 function make_source(file: OpenedFile): Source {
-  return file.type === "image" ? { type: "image", image: file.image } : { type: "scene", scene: used_scene(file) };
+  return file.type === "image" ? { type: "image", image: file.image } : { type: "scene", scene: { ...used_scene(file), face_ids: undefined } };
 }
 
 function stop_engine(): void {
@@ -296,6 +302,7 @@ function finish(next: GenerationResult): void {
   pages = make_pages(next);
   build_order = make_build_order(pages);
   page_index = Math.min(page_index, pages.length - 1);
+  bricks_panel.load(next);
   viewer.load(next.model);
   motion_panel.load(next.model);
   timelapse_panel.load(next.model, build_order.pieces);
@@ -352,15 +359,16 @@ function show_view(view: ViewName): void {
   const is_picture = view === "source" && opened?.type === "image";
   element("source_picture").hidden = !is_picture;
   element("canvas").hidden = is_picture;
-  element("source_hint").hidden = view !== "source" || opened?.type !== "scene" || (opened.scene.body_names?.length ?? 0) < 2;
-  element("source_hint").textContent = "Click a component to select it.";
+  update_visibility();
+  element("source_hint").hidden = !(view === "source" && opened?.type === "scene") && !(view === "model" && result);
+  element("source_hint").textContent = `Click a ${view === "model" ? "brick" : paint_panel.mode === "faces" ? "face" : "component"} to select it. Then choose its color.`;
   element("export_row").hidden = view === "source" || !result;
   show_footer(view);
   if (view === "source") show_source(changed);
   element("step_overlay").hidden = element("step_controls").hidden = view !== "steps";
   if (!result) return;
   if (view === "model") {
-    viewer.show(all_ids(), new Set());
+    viewer.show(all_ids(), bricks_panel.selected);
     if (changed) viewer.aim(all_ids(), overview_direction(result.model));
   }
   if (view === "steps") show_page(page_index, true);
@@ -383,7 +391,7 @@ function show_source(is_aimed: boolean): void {
 function load_source(file: OpenedFile): void {
   if (file.type === "scene") {
     viewer.source.load(orient_scene(file.scene, file.up, file.turns));
-    viewer.source.mark(components_panel.selected, file.removed);
+    viewer.source.mark(components_panel.selected, file.removed, paint_panel.faces);
     return;
   }
   const picture = element<HTMLCanvasElement>("source_picture");
@@ -457,13 +465,18 @@ function show_parts({ bom }: GenerationResult): void {
   );
 }
 
-function show_stats({ model, bom, cost, size_mm, stability, notes }: GenerationResult): void {
+/** Outer size of the build in the chosen unit. */
+function size_text({ size_mm }: GenerationResult, separator: string): string {
   const unit = element<HTMLSelectElement>("unit").value;
-  const size = size_mm.map((value) => (value / millimetres_per_unit[unit]).toFixed(unit === "in" ? 1 : 0)).join(" × ");
+  return size_mm.map((value) => (value / millimetres_per_unit[unit]).toFixed(unit === "in" ? 1 : 0)).join(separator);
+}
+
+function show_stats({ model, bom, cost, stability, notes }: GenerationResult): void {
+  const unit = element<HTMLSelectElement>("unit").value;
   const stats: [string, string][] = [
     ["Pieces", model.pieces.length.toLocaleString("en-US")],
     ["Different parts", String(bom.length)],
-    [`Size W × D × H, ${unit}`, size],
+    [`Size W × D × H, ${unit}`, size_text(result!, " × ")],
     ["Estimated cost", `$${cost.toFixed(0)}`],
     ["Stability", `${stability.score} / 100`],
     ["Steps", String(pages.length)],
@@ -518,11 +531,13 @@ function open_source(next: OpenedFile): void {
   opened = next;
   is_current = false;
   result = undefined;
+  bricks_panel.load(undefined);
   page_index = 0;
   Object.assign(parameters, { colour_swaps: [], lock_width: false, lock_depth: false, lock_height: false, keep_proportions: true });
   joints_panel.load(next.type === "scene" ? next.joints : [], (next.type === "scene" && next.scene.body_names) || []);
   should_aim = true;
   components_panel.load(next.type === "scene" ? list_components(next.scene) : [], next.type === "scene" ? next.removed : new Set());
+  paint_panel.load(next.type === "scene" ? next.scene : undefined);
   palette_panel.show([]);
   element("file_name").textContent = next.name;
   element("export_status").textContent = "";
@@ -612,7 +627,7 @@ function listen_to_exports(): void {
   element("save_book").addEventListener("click", ({ currentTarget }) =>
     run_export(currentTarget as HTMLButtonElement, async (status) => {
       const name = export_name();
-      const book = await make_book(result!, name, pictures(), (fraction) => status(`Drawing the steps: ${Math.round(100 * fraction)}%`));
+      const book = await make_book(result!, name, pictures(), `${size_text(result!, " x ")} ${element<HTMLSelectElement>("unit").value}`, (fraction) => status(`Drawing the steps: ${Math.round(100 * fraction)}%`));
       return (await save_file(`${name}-instructions.pdf`, book)) === "saved" ? "Instructions saved." : "";
     }),
   );
@@ -653,25 +668,59 @@ const palette_panel = new PalettePanel(element("palette"), (source, target) => {
     const old = result.palette.find((entry) => entry.source === source);
     // Two design colours can share one real colour. Then the picture cannot show which pieces change.
     if (old && result.palette.filter(({ colour }) => colour === old.colour).length === 1) viewer.preview_colour(old.colour, target);
-    palette_panel.show(result.palette.map((entry) => ({ ...entry, colour: new Map(parameters.colour_swaps).get(entry.source) ?? entry.source })));
+    show_palette();
   }
   mark_changed();
 });
+/** The colors of the build, with the swaps that a person chose after it. */
+function show_palette(): void {
+  if (result) palette_panel.show(result.palette.map((entry) => ({ ...entry, colour: new Map(parameters.colour_swaps).get(entry.source) ?? entry.source })));
+}
+/** Show the selected components and faces in the picture. */
+function mark_selection(): void {
+  if (opened?.type !== "scene") return;
+  viewer.source.mark(components_panel.selected, opened.removed, paint_panel.faces);
+  if (current_view === "source") viewer.request_frame();
+  else if (components_panel.selected.size > 0) show_view("source");
+}
+const bricks_panel = new BricksPanel(
+  () => viewer.show(all_ids(), bricks_panel.selected),
+  () => {
+    if (!result) return;
+    // The steps and the film hold the parts of each step, so make them again.
+    pages = make_pages(result);
+    timelapse_panel.load(result.model, build_order.pieces);
+    viewer.show(all_ids(), bricks_panel.selected);
+    show_palette();
+    show_footer(current_view);
+    draw_generate_bar();
+  },
+);
+viewer.keep_colours(bricks_panel.painted);
 const joints_panel = new JointsPanel(element("joints"), mark_changed);
 const timelapse_panel = new TimelapsePanel(viewer, export_name);
 const components_panel = new ComponentsPanel(
   element("components_section"),
   () => {
-    if (opened?.type !== "scene") return;
-    viewer.source.mark(components_panel.selected, opened.removed);
-    if (current_view === "source") viewer.request_frame();
-    else if (components_panel.selected.size > 0) show_view("source");
+    paint_panel.components_changed();
+    mark_selection();
   },
   () => {
     if (current_view === "source") show_source_stats();
     mark_changed();
   },
 );
+const paint_panel = new PaintPanel(components_panel, mark_selection, (colour) => {
+  viewer.source.repaint();
+  if (current_view === "source") viewer.request_frame();
+  // An earlier color swap must not change a color that the person chooses now.
+  if (parameters.colour_swaps.some(([from]) => from === colour)) {
+    parameters.colour_swaps = parameters.colour_swaps.filter(([from]) => from !== colour);
+    update_visibility();
+    show_palette();
+  }
+  mark_changed();
+});
 const motion_panel = new MotionPanel(element("motion"), (values) => viewer.pose(values));
 element("add_joint").addEventListener("click", () => joints_panel.add());
 element("reset_palette").addEventListener("click", () => {
@@ -679,7 +728,7 @@ element("reset_palette").addEventListener("click", () => {
   update_visibility();
   if (result) {
     for (const { source, colour } of result.palette) if (result.palette.filter((entry) => entry.colour === colour).length === 1) viewer.preview_colour(colour, source);
-    palette_panel.show(result.palette.map((entry) => ({ ...entry, colour: entry.source })));
+    show_palette();
   }
   mark_changed();
 });
@@ -691,7 +740,7 @@ const controls = element<HTMLFormElement>("controls");
 controls.addEventListener("submit", (event) => event.preventDefault());
 controls.addEventListener("input", (event) => {
   const { id } = event.target as HTMLElement;
-  if (id === "file_input" || id === "up_axis" || (event.target as HTMLElement).closest("#joints")) return;
+  if (id === "file_input" || id === "up_axis" || (event.target as HTMLElement).closest("#joints, #paint_section, #bricks_section")) return;
   const lock = locks.find((item) => item.lock === id);
   if (lock && result && (event.target as HTMLInputElement).checked) {
     // A new lock keeps the size of the build as it is now.
@@ -735,16 +784,39 @@ element("generate").addEventListener("click", () => {
   else start_engine();
 });
 
-// A click selects a component. A drag turns the view.
+element("select_mode").addEventListener("change", () => show_view("source"));
+
+/** Bring the colors into view beside the picture. On a narrow screen this would push the picture away. */
+function show_picker(id: string): void {
+  if (matchMedia("(min-width: 861px)").matches) element(id).scrollIntoView({ block: "nearest" });
+}
+
+// A click selects a component, a face or a brick. A drag turns the view.
 let press: { x: number; y: number } | undefined;
 const stage_canvas = element<HTMLCanvasElement>("canvas");
 stage_canvas.addEventListener("pointerdown", ({ clientX, clientY }) => (press = { x: clientX, y: clientY }));
 stage_canvas.addEventListener("pointerup", ({ clientX, clientY }) => {
-  if (!press || current_view !== "source" || opened?.type !== "scene") return;
-  if (Math.hypot(clientX - press.x, clientY - press.y) > 5 || (opened.scene.body_names?.length ?? 0) < 2) return;
-  const component = viewer.component_at(clientX, clientY);
-  if (component === undefined) components_panel.clear_selection();
-  else components_panel.toggle(component);
+  if (!press) return;
+  if (Math.hypot(clientX - press.x, clientY - press.y) > 5) return;
+  if (current_view === "model" && result) {
+    const piece = viewer.piece_at(clientX, clientY);
+    if (piece === undefined) bricks_panel.clear_selection();
+    else {
+      bricks_panel.toggle(piece);
+      show_picker("brick_picker");
+    }
+    return;
+  }
+  if (current_view !== "source" || opened?.type !== "scene") return;
+  const place = viewer.source_at(clientX, clientY);
+  if (!place) {
+    components_panel.clear_selection();
+    paint_panel.clear_selection();
+    return;
+  }
+  if (paint_panel.mode === "faces") paint_panel.toggle_face(place.triangle);
+  else components_panel.toggle(place.component);
+  show_picker("paint_picker");
 });
 element("step_scope").addEventListener("change", () => show_page(page_index, true));
 element("another_layout").addEventListener("click", () => {

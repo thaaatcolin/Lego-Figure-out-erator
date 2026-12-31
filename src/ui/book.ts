@@ -123,7 +123,7 @@ const paper_colour = "#dcedf7";
 const inset_colour = "#fff3c4";
 
 /** Make the PDF instruction book. */
-export async function make_book(result: GenerationResult, title: string, pictures: PictureMaker, on_progress: (fraction: number) => void): Promise<Blob> {
+export async function make_book(result: GenerationResult, title: string, pictures: PictureMaker, size_text: string, on_progress: (fraction: number) => void): Promise<Blob> {
   const pages = make_pages(result);
   if (pages.length > most_book_steps) {
     throw new Error(`This build has ${pages.length.toLocaleString("en-US")} steps. A PDF holds up to ${most_book_steps.toLocaleString("en-US")}. Follow the steps in the "Build steps" view, or make the model smaller.`);
@@ -145,7 +145,7 @@ export async function make_book(result: GenerationResult, title: string, picture
   text(safe_title.slice(0, 40), 16, 34, 30, { bold: true });
   text(`${result.model.pieces.length} pieces`, 16, 48, 16);
   text(`${pages.length} steps`, 16, 56, 16);
-  text(`${result.size_mm.map((value) => (value / 10).toFixed(1)).join(" x ")} cm (W x D x H)`, 16, 64, 12);
+  text(`${size_text} (W x D x H)`, 16, 64, 12);
   text("LEGO is a trademark of the LEGO Group, which does not sponsor, authorize or endorse this document.", 16, 200, 8);
 
   // Long builds get more pictures on each page.

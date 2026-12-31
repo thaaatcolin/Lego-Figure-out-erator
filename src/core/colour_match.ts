@@ -59,11 +59,14 @@ function nearest(lab: Lab, allowed: number[]): number {
   return best;
 }
 
-/** Choose the colours that keep the most of the original look. `counts` maps colour index to cell count. */
-export function choose_reduced_palette(counts: Map<number, number>, size: number): number[] {
+/**
+ * Choose the colours that keep the most of the original look. `counts` maps colour index to cell count.
+ * The colours in `kept` always stay, also when they are more than `size`.
+ */
+export function choose_reduced_palette(counts: Map<number, number>, size: number, kept: number[] = []): number[] {
   const candidates = [...counts.keys()];
-  const chosen: number[] = [];
-  const errors = new Map(candidates.map((colour) => [colour, Infinity]));
+  const chosen = candidates.filter((colour) => kept.includes(colour));
+  const errors = new Map(candidates.map((colour) => [colour, Math.min(Infinity, ...chosen.map((other) => lab_distance(colour_labs[colour], colour_labs[other])))]));
   while (chosen.length < Math.min(size, candidates.length)) {
     let best = -1;
     let best_total = Infinity;

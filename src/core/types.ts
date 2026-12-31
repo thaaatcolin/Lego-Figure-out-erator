@@ -25,6 +25,10 @@ export interface SceneGeometry {
   body_ids?: Uint16Array;
   /** Name per body. Names can repeat. */
   body_names?: string[];
+  /** Face number per triangle. Only CAD files have it. The numbers can have gaps. */
+  face_ids?: Uint32Array;
+  /** Catalog colour that a person chose per triangle. -1 keeps the colour of the file. */
+  paint?: Int16Array;
 }
 
 export type JointKind = "turntable" | "hinge" | "slide" | "lift";

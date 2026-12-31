@@ -1,6 +1,6 @@
 import {
   Color, DoubleSide, DynamicDrawUsage, InstancedBufferAttribute, InstancedBufferGeometry, InstancedMesh, LineSegments,
-  Matrix4, MeshLambertMaterial, OrthographicCamera, Scene, ShaderMaterial, Sphere, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
+  Matrix4, MeshLambertMaterial, OrthographicCamera, Raycaster, Scene, ShaderMaterial, Sphere, SRGBColorSpace, Vector2, Vector3, WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { colours, parts } from "../core/catalog";
@@ -12,6 +12,7 @@ import type { BrickModel, Piece } from "../core/types";
 import { add_lights } from "./lights";
 import { geometry_key, make_part_geometry } from "./part_geometry";
 import { SourceScene } from "./source_scene";
+import type { SourcePlace } from "./source_scene";
 
 interface PartBatch {
   mesh: InstancedMesh;
@@ -19,6 +20,8 @@ interface PartBatch {
   edge_colours: InstancedBufferAttribute;
   /** Rows of the 3 x 4 placement matrix. */
   edge_rows: InstancedBufferAttribute[];
+  /** The piece in each slot. */
+  ids: Int32Array;
 }
 
 /** How a piece looks in one picture. */
@@ -71,6 +74,8 @@ export class BrickScene {
   private pose: Transform[] = [];
   /** Colours that a person chose after the last build. */
   private colour_preview = new Map<number, number>();
+  /** Pieces with a colour of their own. A colour preview does not change them. */
+  painted: ReadonlySet<number> = new Set();
   /** Slots of the pieces for `show_first`: batch and place for each position in the order. */
   private order: { ids: number[]; keys: string[]; slots: Int32Array; per_batch: Map<string, number[]> } | undefined;
   private lifted: number[] = [];
@@ -111,7 +116,7 @@ export class BrickScene {
       const lines = new LineSegments(edge_geometry, edge_material);
       lines.frustumCulled = false;
       this.scene.add(mesh, lines);
-      this.batches.set(key, { mesh, edges: lines, edge_colours, edge_rows });
+      this.batches.set(key, { mesh, edges: lines, edge_colours, edge_rows, ids: new Int32Array(members.length) });
     }
   }
 
@@ -194,6 +199,16 @@ export class BrickScene {
     for (const [key, range] of changed) this.upload(this.batches.get(key)!, range);
   }
 
+  /** The visible piece at a place in the picture. */
+  pick(ray: Raycaster): number | undefined {
+    const meshes = [...this.batches.values()].map(({ mesh }) => mesh).filter((mesh) => mesh.visible);
+    // The pieces can have new places since the last search.
+    for (const mesh of meshes) mesh.boundingSphere = null;
+    const hit = ray.intersectObjects(meshes, false)[0];
+    if (!hit) return undefined;
+    return [...this.batches.values()].find(({ mesh }) => mesh === hit.object)!.ids[hit.instanceId!];
+  }
+
   private set_count({ mesh, edges }: PartBatch, count: number): void {
     mesh.count = count;
     mesh.visible = edges.visible = count > 0;
@@ -209,12 +224,13 @@ export class BrickScene {
     }
   }
 
-  private write_slot({ mesh, edge_rows, edge_colours }: PartBatch, slot: number, id: number, { is_new, is_faded, lift }: PieceLook): void {
+  private write_slot({ mesh, edge_rows, edge_colours, ids }: PartBatch, slot: number, id: number, { is_new, is_faded, lift }: PieceLook): void {
     const piece = this.model!.pieces[id];
+    ids[slot] = id;
     const rows = place_piece(piece, this.pose[piece.group]);
     rows[11] += lift;
     mesh.setMatrixAt(slot, slot_matrix.set(...(rows as FirstRows), 0, 0, 0, 1));
-    const [red, green, blue] = colours[this.colour_preview.get(piece.colour) ?? piece.colour].rgb;
+    const [red, green, blue] = colours[(this.painted.has(id) ? undefined : this.colour_preview.get(piece.colour)) ?? piece.colour].rgb;
     slot_colour.setRGB(red / 255, green / 255, blue / 255, SRGBColorSpace);
     if (is_faded) slot_colour.lerp(faded_mix, 0.4);
     mesh.setColorAt(slot, slot_colour);
@@ -434,10 +450,26 @@ export class Viewer {
     this.aim_at(() => this.source.boxes(), direction, 1.2);
   }
 
-  /** The component of the source at a place in the page. */
-  component_at(page_x: number, page_y: number): number | undefined {
+  /** The component and the triangle of the source at a place in the page. */
+  source_at(page_x: number, page_y: number): SourcePlace | undefined {
+    return this.source.pick(this.place_in_view(page_x, page_y), this.camera);
+  }
+
+  /** The brick at a place in the page. */
+  piece_at(page_x: number, page_y: number): number | undefined {
+    const ray = new Raycaster();
+    ray.setFromCamera(this.place_in_view(page_x, page_y), this.camera);
+    return this.bricks.pick(ray);
+  }
+
+  /** Bricks with a colour of their own keep it when a person tries a colour for the whole palette. */
+  keep_colours(painted: ReadonlySet<number>): void {
+    this.bricks.painted = painted;
+  }
+
+  private place_in_view(page_x: number, page_y: number): Vector2 {
     const { left, top, width, height } = this.canvas.getBoundingClientRect();
-    return this.source.pick(new Vector2(((page_x - left) / width) * 2 - 1, 1 - ((page_y - top) / height) * 2), this.camera);
+    return new Vector2(((page_x - left) / width) * 2 - 1, 1 - ((page_y - top) / height) * 2);
   }
 
   private aim_at(boxes: () => Iterable<Corners>, direction: Vector3, padding: number): void {

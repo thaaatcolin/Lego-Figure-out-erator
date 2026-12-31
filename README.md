@@ -42,7 +42,7 @@ Eight examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunn
 
 | Source | Brick model |
 |---|---|
-| ![The Source view with the duck example before generation](docs/images/source.png) | ![The duck as a brick model with 466 pieces](docs/images/brick-model.png) |
+| ![The Source view with the duck example before generation](docs/images/source.png) | ![The duck as a brick model](docs/images/brick-model.png) |
 
 ## Remove a component
 
@@ -76,7 +76,7 @@ Move the slider to change how sharp that edge must be.
 
 A new build does not keep these colors.
 
-![Five red bricks of the house painted yellow](docs/images/paint-bricks.png)
+![White wall bricks of the house painted blue](docs/images/paint-bricks.png)
 
 ## Show the build
 
@@ -88,7 +88,7 @@ A new build does not keep these colors.
 
 | Build steps | Timelapse |
 |---|---|
-| ![Step 118 of 176 with its parts and the whole build](docs/images/build-steps.png) | ![The timelapse player near the end of the duck build](docs/images/timelapse.png) |
+| ![One step with its parts and the whole build](docs/images/build-steps.png) | ![The timelapse player near the end of the duck build](docs/images/timelapse.png) |
 
 ## Build envelope
 
@@ -102,7 +102,7 @@ The app needs ~1 to 4 minutes for it. It can use more than 1 GB of memory.
 3. Type another value to change the locked size.
 4. Clear **Keep proportions** to let the other dimensions follow the piece target.
 
-![The house with its width locked at 8.5 inches](docs/images/locked-dimension.png)
+![The house with its width locked](docs/images/locked-dimension.png)
 
 ## Change the colors of a build
 

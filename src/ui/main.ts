@@ -11,6 +11,7 @@ import { scene_bounds } from "../core/voxelize";
 import type { EngineReply, EngineRequest } from "../engine.worker";
 import { extension_of, image_extensions, load_image, load_model, orient_joints, orient_scene } from "../input/load_model";
 import type { UpAxis } from "../input/load_model";
+import { read_example } from "../input/load_example";
 import { attach_text, make_book, make_build_order, make_pages, shown_pieces } from "./book";
 import type { BookPage, BuildOrder } from "./book";
 import { ComponentsPanel } from "./components_panel";
@@ -47,6 +48,16 @@ const locks = [
   { lock: "lock_depth", size: "max_depth_mm", input: "max_depth", name: "depth" },
   { lock: "lock_height", size: "max_height_mm", input: "max_height", name: "height" },
 ] as const;
+/** The examples travel as text inside a script, because some hosts do not serve .bin files. */
+/** The thin walls of the box do not hold together in a smaller build. */
+const model_examples: Record<string, { load: () => Promise<{ default: string }>; name: string; up: UpAxis; least_pieces?: number }> = {
+  cybertruck: { load: () => import("../examples/cybertruck.bin?inline"), name: "Cybertruck", up: "y" },
+  airstream: { load: () => import("../examples/airstream.bin?inline"), name: "Airstream", up: "y" },
+  waverunner: { load: () => import("../examples/waverunner.bin?inline"), name: "Waverunner", up: "y" },
+  cooler: { load: () => import("../examples/cooler.bin?inline"), name: "Coleman cooler", up: "y" },
+  box: { load: () => import("../examples/box.bin?inline"), name: "Greenmade 27G box", up: "y", least_pieces: 1000 },
+  fl_assembly: { load: () => import("../examples/fl_assembly.bin?inline"), name: "FL assembly", up: "y" },
+};
 const size_fields = { max_width: "max_width_mm", max_depth: "max_depth_mm", max_height: "max_height_mm" } as const;
 
 let parameters: DesignParameters = { ...default_parameters, ...read_settings() };
@@ -61,6 +72,9 @@ let is_current = false;
 let is_running = false;
 let worker: Worker | undefined;
 let should_aim = true;
+
+/** Piece target from before an example that needs more pieces. */
+let target_before_example: number | undefined;
 
 const viewer = start_viewer();
 let picture_maker: PictureMaker | undefined;
@@ -94,7 +108,7 @@ function read_settings(): Partial<DesignParameters> {
 
 function save_settings(): void {
   try {
-    localStorage.setItem(settings_key, JSON.stringify({ ...parameters, ...Object.fromEntries(design_settings.map((name) => [name, undefined])) }));
+    localStorage.setItem(settings_key, JSON.stringify({ ...parameters, target_pieces: target_before_example ?? parameters.target_pieces, ...Object.fromEntries(design_settings.map((name) => [name, undefined])) }));
   } catch {
     // Private windows can block storage. The app works without it.
   }
@@ -526,6 +540,7 @@ async function open_file(file: File): Promise<void> {
   stop_engine();
   show_error("");
   show_progress("Opening the file", 0);
+  leave_example();
   try {
     if (image_extensions.includes(extension_of(file.name)) || file.type.startsWith("image/")) {
       open_source({ name: file.name, type: "image", image: await load_image(file) });
@@ -541,7 +556,37 @@ async function open_file(file: File): Promise<void> {
   }
 }
 
+/** Give back the piece target that an example replaced. */
+function leave_example(): void {
+  parameters.target_pieces = target_before_example ?? parameters.target_pieces;
+  target_before_example = undefined;
+}
+
+async function open_model_example({ load, name, up, least_pieces = 0 }: (typeof model_examples)[string]): Promise<void> {
+  stop_engine();
+  show_error("");
+  show_progress("Opening the example", 0);
+  try {
+    const { default: data_url } = await load();
+    const scene = find_components(read_example(Uint8Array.from(atob(data_url.slice(data_url.indexOf(",") + 1)), (letter) => letter.charCodeAt(0))));
+    leave_example();
+    if (parameters.target_pieces < least_pieces) {
+      target_before_example = parameters.target_pieces;
+      parameters.target_pieces = least_pieces;
+    }
+    open_source({ name: `Example: ${name}`, type: "scene", scene, up, turns: 0, joints: [], removed: new Set() });
+  } catch (error) {
+    console.error(error);
+    fail("The example could not be loaded. Reload the page and try again.");
+  }
+}
+
 function open_sample(name: string): void {
+  if (model_examples[name]) {
+    void open_model_example(model_examples[name]);
+    return;
+  }
+  leave_example();
   if (name === "heart") open_source({ name: "Example: heart", type: "image", image: sample_heart() });
   else open_source({ name: `Example: ${name}`, type: "scene", scene: find_components(name === "duck" ? sample_duck() : sample_house()), up: "z", turns: 0, joints: [], removed: new Set() });
 }
@@ -708,6 +753,7 @@ element("another_layout").addEventListener("click", () => {
 });
 element("reset_controls").addEventListener("click", () => {
   parameters = { ...default_parameters };
+  target_before_example = undefined;
   write_controls();
   controls_changed();
 });

@@ -36,6 +36,8 @@ The app runs fully in your browser. Your files stay on your computer.
 4. Select **Generate the model**.
 5. After a later change, select **Generate again**.
 
+Nine examples are included: Duck, House, Heart, Cybertruck, Airstream, Waverunner, Coleman cooler, Greenmade 27G box and FL assembly.
+
 ## Remove a component
 
 1. Open the **Source** view.
@@ -106,5 +108,7 @@ The file `.github/workflows/pages.yml` controls this.
 - STEP reader: occt-import-js (LGPL-2.1 license).
 - Video writer: Mediabunny (MPL-2.0 license).
 - 3D view: three.js. PDF writer: jsPDF. Both use the MIT license.
+
+Product names in the examples belong to their owners, who do not sponsor or endorse this app.
 
 LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize or endorse this app.

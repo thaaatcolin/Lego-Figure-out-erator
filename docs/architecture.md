@@ -67,6 +67,13 @@
 - A joint without enough space becomes rigid, and a note says so.
 - `src/core/rigs.ts` handles joints that a person turns off.
 
+## Examples
+
+- Duck, House and Heart come from code in `src/core/samples.ts`.
+- The other examples are small mesh files in `src/examples/`. The browser loads one only when a person selects it.
+- Make an example file with `node tools/make_example.mjs <input.step or input.stl> <output.bin>`.
+- Add the file to `model_examples` in `src/ui/main.ts`. Add its button to `index.html`.
+
 ## Locks and color swaps
 
 - The engine corrects the source size until each locked dimension is exact. The base and the tile layer count too.

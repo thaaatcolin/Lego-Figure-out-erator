@@ -5,7 +5,9 @@ export const plate_height_mm = 3.2;
 /** Largest size of a build on each axis: 96 inches. */
 export const envelope_mm = 96 * 25.4;
 
-export type PartKind = "brick" | "plate" | "tile" | "slope" | "inverted_slope" | "cheese_slope" | "side_stud_brick" | JointPartKind;
+export type PartKind = "brick" | "plate" | "tile" | "slope" | "inverted_slope" | "cheese_slope" | "side_stud_brick" | JointPartKind
+  | "round" | "round_tile" | "cone" | "grille" | "corner" | "wedge" | "bow" | "arch" | "window" | "windscreen" | "panel"
+  | "wheel" | "tyre" | "wheel_axle" | "wheel_bush";
 /** Parts that make a moving joint. */
 export type JointPartKind = "pin_brick" | "holed_plate" | "round_brick" | "turntable_base" | "turntable_top" | "pin" | "bush" | "axle";
 
@@ -27,6 +29,8 @@ export interface SceneGeometry {
   body_names?: string[];
   /** STEP explicitly distinguishes filled solids from surface bodies. Undefined entries are inferred from the mesh. */
   body_solids?: (boolean | undefined)[];
+  /** Explicit lift-off cover. The geometric fit is still checked after orientation. */
+  lid_id?: number;
   /** Part number per triangle. A body with several appearances has one part for each of them. */
   part_ids?: Uint16Array;
   part_names?: string[];
@@ -36,6 +40,12 @@ export interface SceneGeometry {
   face_ids?: Uint32Array;
   /** Catalog colour that a person chose per triangle. -1 keeps the colour of the file. */
   paint?: Int16Array;
+  /** Temporary catalog matches for named CAD glazing. These have normal surface weight, below explicit paint. */
+  glazing?: Int16Array;
+  /** Single-material glass panels may share a cell with their solid backing. Indexed by CAD body. */
+  glass_bodies?: Uint8Array;
+  /** Per triangle. 0 follows normal sampling, 1 prioritizes detail, 2 simplifies, 3 protects a boundary around an opening. */
+  detail?: Uint8Array;
 }
 
 export type JointKind = "turntable" | "hinge" | "slide" | "lift";
@@ -64,7 +74,7 @@ export interface RasterImage {
 export type ImageMode = "mosaic" | "relief" | "standing";
 
 export type Source =
-  | { type: "scene"; scene: SceneGeometry }
+  | { type: "scene"; scene: SceneGeometry; section?: "tub" | "lid" }
   | { type: "image"; image: RasterImage };
 
 export type SizingMode = "size" | "pieces" | "cost";
@@ -90,6 +100,14 @@ export interface DesignParameters {
   use_slopes: boolean;
   use_tiles: boolean;
   use_side_studs: boolean;
+  use_special: boolean;
+  use_wheels: boolean;
+  /** Rebrickable tire ID. Empty selects the closest size that clears the body. */
+  preferred_tyre: string;
+  removable_lids: boolean;
+  use_inventory: boolean;
+  /** Part, color and number on hand. */
+  inventory: [number, number, number][];
 
   colour_mode: ColourMode;
   /** Used only when colour_mode is "reduced". */
@@ -131,6 +149,8 @@ export interface VoxelGrid {
   cells: Int16Array;
   /** How full the source geometry makes each cell, 0..255. */
   coverage: Uint8Array;
+  /** User feature constraints. 1 = air, 2 = preserve a filled square cell and its colour. */
+  features?: Uint8Array;
 }
 
 /** Direction of the low side of a slope, or of the side studs. 0 = +x, 1 = +y, 2 = -x, 3 = -y. */
@@ -152,6 +172,10 @@ export interface Piece {
   mounted_on: number;
   /** Rigid group. 0 is fixed. Group n + 1 moves with joint n. */
   group: number;
+  /** A separate, vertically removable assembly. */
+  section?: "lid";
+  /** Matching tyre part ID on the bearing and each of its mounted parts. */
+  wheel_set?: number;
 }
 
 /** A finished joint in a brick model. */
@@ -228,6 +252,8 @@ export interface StabilityReport {
 
 export interface GenerationResult {
   model: BrickModel;
+  /** IDs of the plates and bricks placed by the overhang repair. */
+  repaired_pieces?: number[];
   root: Assembly;
   bom: BomLine[];
   stability: StabilityReport;

@@ -1,16 +1,17 @@
 import { is_available, parts } from "../src/core/catalog";
+import { check_wheels } from "./wheel_clearance";
 import type { Assembly, GenerationResult, Piece } from "../src/core/types";
 
 /** Parts that sit inside the hole of another part. */
-const inserted_kinds = ["turntable_top", "pin", "bush", "axle"];
-const smooth_kinds = ["tile", "cheese_slope", "turntable_base", "pin", "bush", "axle"];
+const inserted_kinds = ["turntable_top", "pin", "bush", "axle", "wheel", "tyre", "wheel_bush", "wheel_axle"];
+const smooth_kinds = ["tile", "round_tile", "grille", "bow", "cheese_slope", "turntable_base", ...inserted_kinds.filter(k=>k!=="turntable_top")];
 
 /**
  * Checks a finished build without the layout code. Returns a list of problems.
  * This file repeats the stud rules on purpose, so that one mistake cannot hide in both places.
  */
 export function check_build({ model, root, bom }: GenerationResult): string[] {
-  const problems: string[] = [];
+  const problems: string[] = check_wheels(model);
   const owner = new Map<string, number>();
   const cell = (x: number, y: number, z: number) => `${x},${y},${z}`;
   model.pieces.forEach((piece, id) => {
@@ -111,12 +112,16 @@ function check_assembly(pieces: Piece[], assembly: Assembly, links: Set<number>[
 
 function for_each_cell(piece: Piece, visit: (x: number, y: number, z: number) => void): void {
   for (let z = piece.z; z < piece.z + piece.size_z; z++)
-    for (let y = piece.y; y < piece.y + piece.size_y; y++) for (let x = piece.x; x < piece.x + piece.size_x; x++) visit(x, y, z);
+    for (let y = piece.y; y < piece.y + piece.size_y; y++) for (let x = piece.x; x < piece.x + piece.size_x; x++) {
+      if (parts[piece.part].kind === "bow" && z === piece.z && back_row(piece).some(([a,b])=>a===x && b===y)) continue;
+      visit(x, y, z);
+    }
 }
 
 function footprint(piece: Piece): [number, number][] {
   const cells: [number, number][] = [];
   for (let y = piece.y; y < piece.y + piece.size_y; y++) for (let x = piece.x; x < piece.x + piece.size_x; x++) cells.push([x, y]);
+  if (["corner","wedge"].includes(parts[piece.part].kind)) cells.splice([3,2,0,1][piece.facing],1);
   return cells;
 }
 
@@ -131,10 +136,16 @@ function back_row(piece: Piece): [number, number][] {
 function studs(piece: Piece): [number, number][] {
   const { kind } = parts[piece.part];
   if (smooth_kinds.includes(kind)) return [];
+  if (kind==="panel" && piece.size_z===3) return [];
+  if (kind==="windscreen") {
+    const row=back_row(piece);
+    return [row[0],row.at(-1)!];
+  }
   return kind === "slope" ? back_row(piece) : footprint(piece);
 }
 
 function tubes(piece: Piece): [number, number][] {
   if (piece.mounted_on >= 0 || inserted_kinds.includes(parts[piece.part].kind)) return [];
+  if (parts[piece.part].kind==="arch") return [footprint(piece)[0], footprint(piece)[2]];
   return parts[piece.part].kind === "inverted_slope" ? back_row(piece) : footprint(piece);
 }

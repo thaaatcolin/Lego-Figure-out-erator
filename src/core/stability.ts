@@ -1,6 +1,7 @@
 import { parts, piece_mass } from "./catalog";
+import { equipment, hardware_bounds } from "./wheel_parts";
 import { group_loads, mass_centres } from "./joint_test";
-import { has_stud, has_tube } from "./layout";
+import { has_stud, has_tube, tube_level } from "./layout";
 import { stud_pitch_mm } from "./types";
 import type { BrickModel, Piece, StabilityReport } from "./types";
 
@@ -22,6 +23,12 @@ export interface Joint {
   is_moving: boolean;
 }
 
+function load_point(p: Piece) {
+  if (!equipment(p.part)) return { x: p.x + p.size_x / 2, y: p.y + p.size_y / 2, ground: p.z === 0 && p.mounted_on < 0 };
+  const { centre, low } = hardware_bounds(p);
+  return { x: centre[0]/stud_pitch_mm, y: centre[1]/stud_pitch_mm, ground: parts[p.part].kind === "tyre" && low[2] <= 1e-6 };
+}
+
 /** List the joints of every piece. Side tiles join to the brick that holds them. */
 export function build_joints(model: BrickModel): Joint[][] {
   const owner = new Map<number, number>();
@@ -29,7 +36,7 @@ export function build_joints(model: BrickModel): Joint[][] {
   model.pieces.forEach((piece, id) => {
     if (piece.mounted_on >= 0) return;
     for (let y = piece.y; y < piece.y + piece.size_y; y++)
-      for (let x = piece.x; x < piece.x + piece.size_x; x++) if (has_tube(piece, x, y)) owner.set(key(x, y, piece.z), id);
+      for (let x = piece.x; x < piece.x + piece.size_x; x++) if (has_tube(piece, x, y)) owner.set(key(x, y, tube_level(piece,x,y)), id);
   });
   const joints: Joint[][] = model.pieces.map(() => []);
   const join = (first: number, second: number, spots: [number, number][], is_moving = false) => {
@@ -75,16 +82,21 @@ export function analyse_stability(model: BrickModel, joints: Joint[][]): Stabili
   for (const piece of pieces) {
     const grams = piece_mass(piece.part);
     mass += grams;
-    sum_x += grams * (piece.x + piece.size_x / 2);
-    sum_y += grams * (piece.y + piece.size_y / 2);
+    const contact = load_point(piece);
+    sum_x += grams * contact.x;
+    sum_y += grams * contact.y;
     top = Math.max(top, piece.z + piece.size_z);
-    if (piece.z === 0 && piece.mounted_on < 0) ground.push(...ground_corners(piece));
+    if (contact.ground && parts[piece.part].kind === "tyre") {
+      const { low, high } = hardware_bounds(piece);
+      const axis = piece.facing % 2;
+      for (const side of [low, high]) ground.push(axis ? [contact.x,side[1]/stud_pitch_mm] : [side[0]/stud_pitch_mm,contact.y]);
+    } else if (contact.ground) ground.push(...ground_corners(piece));
   }
   const hull = convex_hull(ground);
   // A moving model must stand safely in every position.
   const centres = model.joints.length > 0 ? mass_centres(group_loads(model), model.joints).map(([x, y]): [number, number] => [x / stud_pitch_mm, y / stud_pitch_mm]) : [[sum_x / mass, sum_y / mass] as [number, number]];
   const margin = Math.min(...centres.map((centre) => distance_inside_hull(hull, centre))) * stud_pitch_mm;
-  const { connected, weak_joints } = find_weak_joints(model, joints);
+  const { connected, weak_joints } = check_sections(pieces, joints);
   const wanted_margin = Math.min(16, 0.05 * top * 3.2);
   const balance_penalty = margin >= wanted_margin ? 0 : margin <= 0 ? 40 : 40 * (1 - margin / wanted_margin);
   const score = Math.max(0, Math.round(100 - (connected ? 0 : 50) - Math.min(40, 6 * weak_joints.length) - balance_penalty));
@@ -92,11 +104,10 @@ export function analyse_stability(model: BrickModel, joints: Joint[][]): Stabili
 }
 
 function ground_corners(piece: Piece): [number, number][] {
-  const inverted = parts[piece.part].kind === "inverted_slope";
   const spots: [number, number][] = [];
   for (let y = piece.y; y < piece.y + piece.size_y; y++)
     for (let x = piece.x; x < piece.x + piece.size_x; x++)
-      if (!inverted || has_tube(piece, x, y)) spots.push([x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]);
+      if (has_tube(piece, x, y) && tube_level(piece,x,y)===0) spots.push([x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]);
   return spots;
 }
 
@@ -129,22 +140,48 @@ function distance_inside_hull(hull: [number, number][], [x, y]: [number, number]
   return smallest;
 }
 
+/** With the lid in place its four stud contacts can conceal a split in a wall.
+ * Test the detached halves on the table as well, retaining the original piece IDs. */
+function check_sections(pieces: Piece[], joints: Joint[][]) {
+  const report = find_weak_joints(pieces, joints);
+  if (!pieces.some(p => p.section === "lid")) return report;
+  const key = ([a,b]: number[]) => Math.min(a,b) * pieces.length + Math.max(a,b);
+  const known = new Set(report.weak_joints.map(key));
+  for (const lid of [false,true]) {
+    const ids = pieces.flatMap((piece,id) => (piece.section === "lid") === lid ? [id] : []);
+    if (!ids.length) continue;
+    const index = new Int32Array(pieces.length).fill(-1);
+    ids.forEach((id,i) => index[id] = i);
+    const floor = ids.reduce((z,id) => Math.min(z,pieces[id].z), Infinity);
+    const group = ids.map(id => floor ? { ...pieces[id], z: pieces[id].z - floor } : pieces[id]);
+    const links = ids.map(id => joints[id].filter(j => index[j.other] >= 0).map(j => ({ ...j, other:index[j.other] })));
+    const detached = find_weak_joints(group,links);
+    report.connected &&= detached.connected;
+    for (const pair of detached.weak_joints) {
+      const original = pair.map(i => ids[i]);
+      if (!known.has(key(original))) report.weak_joints.push(original);
+    }
+  }
+  return report;
+}
+
 /**
  * Find joints that hold a part of the model alone (bridges of the joint graph).
  * Compare the load on each of them with the holding force of its studs.
  */
-function find_weak_joints({ pieces }: BrickModel, joints: Joint[][]): { connected: boolean; weak_joints: number[][] } {
+function find_weak_joints(pieces: Piece[], joints: Joint[][]): { connected: boolean; weak_joints: number[][] } {
   const count = pieces.length;
   const order = new Int32Array(count).fill(-1);
   const lowest = new Int32Array(count);
   const load = pieces.map((piece) => {
     const mass = piece_mass(piece.part);
-    return { mass, x: mass * (piece.x + piece.size_x / 2), y: mass * (piece.y + piece.size_y / 2), ground: piece.z === 0 ? 1 : 0 };
+    const point = load_point(piece);
+    return { mass, x: mass * point.x, y: mass * point.y, ground: Number(point.ground) };
   });
   const total = load.reduce((sum, item) => ({ mass: sum.mass + item.mass, x: sum.x + item.x, y: sum.y + item.y, ground: sum.ground + item.ground }), { mass: 0, x: 0, y: 0, ground: 0 });
   const weak_joints: number[][] = [];
   let clock = 0;
-  const start = Math.max(0, pieces.findIndex((piece) => piece.z === 0));
+  const start = Math.max(0, load.findIndex(({ ground }) => ground > 0));
   const stack: { id: number; parent: number; next: number }[] = [{ id: start, parent: -1, next: 0 }];
   order[start] = lowest[start] = clock++;
   while (stack.length > 0) {

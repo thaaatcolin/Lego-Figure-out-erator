@@ -1,4 +1,5 @@
 import { build_rig } from "./articulate";
+import { brace_overhangs } from "./brace";
 import type { FixedPiece, RiggedGrid } from "./articulate";
 import { brick_colours, colours, common_colours } from "./catalog";
 import { apply_palette, choose_reduced_palette, ColourMatcher, count_colours } from "./colour_match";
@@ -7,12 +8,19 @@ import { pick_triangles } from "./components";
 import { bom_cost, make_bom } from "./exports";
 import { crop_to_content, image_to_grid, remove_background } from "./image_volume";
 import { mass_centres, test_joints } from "./joint_test";
+import { match_glazing } from "./features";
 import { Layout } from "./layout";
+import { purchase_list } from "./inventory";
+import { use_stock } from "./stock_layout";
+import { fit_lid, lid_body, mend_floor, split_lid } from "./lids";
+import { detect_wheels, fit_wheels, wheel_plan } from "./wheels";
+import { equipment, hardware_bounds } from "./wheel_parts";
 import type { LayoutOptions } from "./layout";
 import { add_base, add_tile_layer, filled_range, ground_contact, hollow_out, join_loose_bodies, resize_grid, trim_grid } from "./prepare_volume";
 import type { Rectangle } from "./prepare_volume";
 import { make_random } from "./random";
 import { plan_steps } from "./sequence";
+import { finish_surfaces } from "./special";
 import { analyse_stability, build_joints } from "./stability";
 import { empty_cell, envelope_mm, plate_height_mm, stud_pitch_mm } from "./types";
 import type {
@@ -43,6 +51,12 @@ export const default_parameters: DesignParameters = {
   use_slopes: true,
   use_tiles: false,
   use_side_studs: false,
+  use_special: true,
+  use_wheels: true,
+  preferred_tyre: "",
+  removable_lids: true,
+  use_inventory: true,
+  inventory: [],
   colour_mode: "full",
   colour_count: 6,
   base_colour: colour_named("Light Bluish Gray"),
@@ -67,6 +81,7 @@ interface PreparedGroup {
 }
 
 interface PreparedGrid {
+  lid_at?: number;
   /** One entry per rigid group. All of them share one coordinate system. */
   groups: PreparedGroup[];
   fixed: FixedPiece[];
@@ -81,6 +96,9 @@ interface PreparedGrid {
 type GridBuilder = (size_studs: number) => PreparedGrid;
 
 export function generate(source: Source, parameters: DesignParameters, on_progress: ProgressCallback = () => {}): GenerationResult {
+  if (parameters.piece_style === "bricks") {
+    parameters = { ...parameters, use_slopes: false, use_tiles: false, use_side_studs: false, use_special: false, use_wheels: false, removable_lids: false };
+  }
   on_progress("Reading the shape", 0.02);
   const { build_grid: build_new_grid, limit_size, is_size_set } = make_grid_builder(source, parameters);
   let last: { size: number; prepared: PreparedGrid } | undefined;
@@ -108,8 +126,45 @@ export function generate(source: Source, parameters: DesignParameters, on_progre
     // The finished pieces can stand on a smaller area than the shape, so this model needs a base after all.
     return generate(source, { ...parameters, base_plate: "always" }, on_progress);
   }
+  if (parameters.inventory.length && parameters.use_inventory) {
+    on_progress("Matching your parts", 0.98);
+    result = use_stock(result, parameters);
+  }
+  if (source.type === "scene" && source.section) {
+    if (!result.model.pieces.some(p => p.section === "lid")) {
+      const id = lid_body(source.scene);
+      if (id === undefined) throw new Error("Choose a model with a separate horizontal lid.");
+      const isolated = generate({ type: "scene", scene: split_lid(source.scene, id)[Number(source.section === "lid")] }, parameters, on_progress);
+      isolated.notes.push("The lid seat did not fit. This part was scaled independently. Use more pieces and allow plates to match both halves.");
+      return isolated;
+    }
+    result = isolate_section(result, source.section, parameters);
+  }
   on_progress("Done", 1);
   return result;
+}
+
+/** Export either half without changing the source scale, bond pattern, or seating footprint. */
+export function isolate_section(result: GenerationResult, section: "lid" | "tub", parameters: DesignParameters): GenerationResult {
+  const ids = new Map<number, number>();
+  const pieces = result.model.pieces.flatMap((p,id) => {
+    if ((p.section ?? "tub") !== section) return [];
+    ids.set(id, ids.size);
+    const next = { ...p };
+    delete next.section;
+    return [next];
+  });
+  if (!pieces.length) throw new Error("No pieces in this section.");
+  for (const p of pieces) if (p.mounted_on >= 0) p.mounted_on = ids.get(p.mounted_on)!;
+  const model = compact(pieces, []);
+  const links = build_joints(model);
+  const bom = make_bom(pieces);
+  const palette = result.palette.map(entry => ({ ...entry, pieces: pieces.filter(p => p.colour === entry.colour).length })).filter(entry => entry.pieces);
+  return {
+    model, bom, palette, cost: bom_cost(bom), size_mm: outer_size(model), stability: analyse_stability(model, links),
+    root: plan_steps(model, links, parameters.pieces_per_step),
+    notes: [`Showing only the ${section}. The piece target, size and scale apply to the assembled container so both halves fit.`],
+  };
 }
 
 /** The limits that a person set, or the build envelope. */
@@ -232,8 +287,13 @@ function allow_paint(scene: SceneGeometry, matcher: ColourMatcher): { scene: Sce
 function make_scene_shape(source: SceneGeometry, parameters: DesignParameters, vertical_step: number): SourceShape {
   const allowed = allowed_colours(parameters);
   const matcher = new ColourMatcher(allowed);
+  if (parameters.use_special && vertical_step === 1 && parameters.colour_mode === "full") source = match_glazing(source);
   const { scene, painted, notes: paint_notes } = allow_paint(source, matcher);
   const bounds = scene_bounds(scene);
+  const lid = parameters.removable_lids && vertical_step === 1 && !parameters.joints.length ? lid_body(scene) : undefined;
+  const halves = lid === undefined ? undefined : split_lid(scene, lid);
+  const chassis = !halves && parameters.use_wheels && vertical_step === 1 && !parameters.joints.length && parameters.base_plate !== "always"
+    ? detect_wheels(scene, bounds) : undefined;
   const longest = Math.max(...bounds.size);
   if (!(longest > 0)) throw new Error("The model has no surface.");
   const base_colour = allowed.includes(parameters.base_colour) ? parameters.base_colour : matcher.match(...colours[parameters.base_colour].rgb);
@@ -251,12 +311,35 @@ function make_scene_shape(source: SceneGeometry, parameters: DesignParameters, v
         const fitted = extent < pitch ? extent : Math.round(extent / pitch) * pitch;
         return fitted / bounds.size[axis];
       }) as [number, number, number];
-      const results = scenes.map((group_scene) => voxelize(group_scene, bounds, scales, parameters.piece_style, matcher, base_colour));
       const notes = [...joint_notes, ...paint_notes];
+      if (scene.lid_id !== undefined && parameters.removable_lids && lid === undefined) {
+        notes.push("This cover could not be seated. Check the up axis, choose a lid above a matching body, enable plates and turn off moving joints.");
+      }
+      const sample = (s: SceneGeometry) => voxelize(s, bounds, scales, parameters.piece_style, matcher, base_colour);
+      if (chassis) {
+        const plan = wheel_plan(chassis, bounds, scales, parameters);
+        if (plan) {
+          const { grid } = sample(chassis.scene);
+          const changes = recolour([grid], parameters, painted);
+          const fit = fit_wheels(grid, plan, parameters, notes, changes.apply);
+          if (fit) return { ...fit, notes, changes };
+        }
+        notes.push("A matched wheel set could not fit the scale, spacing or protected details. The wheels use the source shape.");
+      }
+      if (halves) {
+        const pair = halves.map(s => sample(s).grid);
+        const changes = recolour(pair, parameters, painted);
+        const fit = fit_lid(pair[0], pair[1], parameters, notes, changes.apply(base_plate_colour));
+        if (fit) return { ...fit, changes, notes };
+        notes.push("The lift-off rim needs more room at this size. The body and lid are joined.");
+      }
+      const results = scenes.map(sample);
       const grids = results.map(({ grid }) => grid);
+      if (vertical_step === 1 && scene.body_names?.some(name => /\blid\b/i.test(name)) && lid === undefined && !parameters.joints.length) {
+        const first = grids[0].cells.find(c => c >= 0);
+        if (first !== undefined && scene.body_ids?.every(id => !/\blid\b/i.test(scene.body_names![id]))) mend_floor(grids[0], first);
+      }
       const changes = recolour(grids, parameters, painted);
-      const lost = painted.filter((colour) => !changes.sources.includes(colour)).map((colour) => colours[colour].name);
-      if (lost.length > 0) notes.push(`The faces in ${lost.join(" and ")} are too small or hidden at this size, so that color is missing. A larger model shows it.`);
       if (definitions.length === 0) return prepare_grid(grids[0], parameters, vertical_step, false, notes, changes);
       const to_cells = (value: number, axis: number) => ((value - bounds.min[axis]) * scales[axis]) / (axis < 2 ? stud_pitch_mm : plate_height_mm) + results[0].offset[axis];
       const groups = scenes.map((group_scene, group) => {
@@ -297,6 +380,7 @@ function split_scene(scene: SceneGeometry, parameters: DesignParameters): { defi
 interface ColourChanges {
   sources: number[];
   apply: (colour: number) => number;
+  painted?: number[];
 }
 
 /** Reduce the palette, then swap the colours that a person changed. */
@@ -317,12 +401,17 @@ function recolour(grids: VoxelGrid[], parameters: DesignParameters, painted: num
       cells[index] = apply(cells[index]);
     }
   }
-  return { sources: [...sources], apply };
+  return { sources: [...sources], apply, painted };
 }
 
 /** First and last filled cell of all the groups on each axis. */
-function content_range({ groups }: PreparedGrid): { low: number[]; high: number[] } {
+function content_range({ groups, fixed }: PreparedGrid): { low: number[]; high: number[] } {
   const ranges = groups.map(({ grid }) => filled_range(grid));
+  const pitch = [stud_pitch_mm,stud_pitch_mm,plate_height_mm];
+  for (const { piece } of fixed) if (equipment(piece.part)) {
+    const { low, high } = hardware_bounds(piece);
+    ranges.push({ low: low.map((v,i) => Math.floor(v / pitch[i] + 1e-6)), high: high.map((v,i) => Math.ceil(v / pitch[i] - 1e-6)-1) });
+  }
   return {
     low: [0, 1, 2].map((axis) => Math.min(...ranges.map(({ low }) => low[axis]))),
     high: [0, 1, 2].map((axis) => Math.max(...ranges.map(({ high }) => high[axis]))),
@@ -489,6 +578,7 @@ function base_rectangle(grid: VoxelGrid, always: boolean): Rectangle | undefined
 function layout_options(parameters: DesignParameters, { band_origin, base_plates, changes }: PreparedGrid): LayoutOptions {
   return {
     style: parameters.piece_style,
+    use_special: parameters.use_special && parameters.piece_style !== "bricks",
     use_slopes: parameters.use_slopes,
     use_tiles: parameters.use_tiles,
     use_side_studs: parameters.use_side_studs && parameters.piece_style !== "bricks",
@@ -508,7 +598,8 @@ function search_size(build_grid: GridBuilder, parameters: DesignParameters, on_p
     const pieces = prepared.fixed.filter(({ takes_cells }) => !takes_cells).map(({ piece }) => piece);
     prepared.groups.forEach((_, group) => {
       const { layout } = start_layout(prepared, group, parameters);
-      layout.fill_all(make_random(parameters.seed));
+      // Compare different brick arrangements at the same scale.
+      layout.fill_all(make_random(default_parameters.seed));
       pieces.push(...layout.pieces.filter((piece) => piece !== null));
     });
     return is_cost ? bom_cost(make_bom(pieces)) : pieces.length;
@@ -550,17 +641,23 @@ interface Candidate {
   removed_pieces: number;
 }
 
-function better_layout(candidate: Candidate, best: Candidate): boolean {
+function better_layout(candidate: Candidate, best: Candidate, parameters: DesignParameters): boolean {
   const current = candidate.result.stability;
   const prior = best.result.stability;
   if (current.connected !== prior.connected) return current.connected;
   if (candidate.removed_pieces !== best.removed_pieces) return candidate.removed_pieces < best.removed_pieces;
   if (current.score !== prior.score) return current.score > prior.score;
+  if (current.weak_joints.length !== prior.weak_joints.length) return current.weak_joints.length < prior.weak_joints.length;
+  if (parameters.use_inventory && parameters.inventory.length) {
+    const purchase = (choice: Candidate) => purchase_list(choice.result.bom, parameters.inventory).cost;
+    const delta = purchase(candidate) - purchase(best);
+    if (Math.abs(delta) > 1e-6) return delta < 0;
+  }
   return current.piece_count < prior.piece_count;
 }
 
 function build_model(prepared: PreparedGrid, parameters: DesignParameters, on_progress: ProgressCallback): GenerationResult {
-  const attempts = parameters.stability === "strong" ? 3 : 1;
+  const attempts = parameters.stability === "strong" || (parameters.use_inventory && parameters.inventory.length) ? 3 : 1;
   // A layout can appear connected only because a detail was removed. Try
   // another bond pattern before accepting lost pieces or overloaded joints.
   let best: Candidate | undefined;
@@ -573,9 +670,25 @@ function build_model(prepared: PreparedGrid, parameters: DesignParameters, on_pr
       else on_progress("Trying another brick layout", 0.95);
     };
     const candidate = build_once(prepared, parameters, parameters.seed + 1000 * attempt, report);
-    if (!best || better_layout(candidate, best)) best = candidate;
+    if (!best || better_layout(candidate, best, parameters)) best = candidate;
   }
-  return best!.result;
+  const result = best!.result;
+  if (!result.stability.weak_joints.length) return result;
+  on_progress("Checking overhangs", 0.96);
+  const { model, stability, cost } = result;
+  const plan = brace_overhangs({ model, stability, cost, links: build_joints(model) }, parameters);
+  if (plan.model === model) return result;
+  const bom = make_bom(plan.model.pieces);
+  // Unchanged pieces keep their object identities even when IDs shift.
+  const original = new Set(model.pieces);
+  const repaired_pieces = plan.model.pieces.flatMap((p, id) => original.has(p) || p.mounted_on >= 0 ? [] : [id]);
+  const cleared = stability.weak_joints.length - plan.stability.weak_joints.length;
+  const note = `Rearranging same-color pieces resolved ${cleared} high-load ${cleared === 1 ? "warning" : "warnings"}.`;
+  return {
+    ...result, model: plan.model, repaired_pieces, stability: plan.stability, bom, cost: bom_cost(bom),
+    root: plan_steps(plan.model, plan.links, parameters.pieces_per_step),
+    palette: make_palette(plan.model, prepared.changes), notes: [...result.notes, note],
+  };
 }
 
 /** A layout for one group that already holds its joint parts. */
@@ -614,13 +727,17 @@ function build_once(prepared: PreparedGrid, parameters: DesignParameters, seed: 
     report("Removing extra pieces", 0.6);
     if (repair.joined) {
       reduce_pieces(layout, random, Math.min(3 * effort, Math.max(1500, Math.min(30000, Math.ceil(effort / 2)))), (fraction) => report("Removing extra pieces", 0.6 + 0.4 * fraction));
-      if (group_count === 1 && !prepared.joints.length) reinforce_weak_joints(layout, random);
+      if ((group_count === 1 || prepared.lid_at && group === 0) && !prepared.joints.length) reinforce_weak_joints(layout, random);
     }
+    if (layout.options.use_special && !prepared.joints.length) finish_surfaces(layout);
     const new_ids = new Map<number, number>();
     layout.pieces.forEach((piece, id) => {
       if (piece) new_ids.set(id, pieces.length + new_ids.size);
     });
-    for (const piece of layout.pieces) if (piece) pieces.push({ ...piece, group, mounted_on: piece.mounted_on >= 0 ? new_ids.get(piece.mounted_on)! : -1 });
+    for (const piece of layout.pieces) if (piece) pieces.push({
+      ...piece, group: prepared.lid_at ? 0 : group, ...(prepared.lid_at && group === 1 ? { section: "lid" as const } : {}),
+      mounted_on: piece.mounted_on >= 0 ? new_ids.get(piece.mounted_on)! : -1,
+    });
     for (const [index, id] of fixed_ids) final_ids.set(index, new_ids.get(id)!);
   }
   prepared.fixed.forEach(({ piece, takes_cells }, index) => {
@@ -647,6 +764,11 @@ function build_once(prepared: PreparedGrid, parameters: DesignParameters, seed: 
   on_progress("Planning the building steps", 0.9);
   const root = plan_steps(model, links, parameters.pieces_per_step);
   const bom = make_bom(model.pieces);
+  // Judge the actual pieces, including hardware and a separately fitted lid.
+  // A paint can survive sampling and still be lost during support or part fitting.
+  const used = new Set(model.pieces.map(p => p.colour));
+  const lost = prepared.changes.painted?.filter(c => !used.has(prepared.changes.apply(c))).map(c => colours[c].name);
+  if (lost?.length) notes.push(`Missing surface colors include ${lost.join(", ")}. Try protecting those faces, increasing the size or changing the part or palette limits.`);
   const result = {
     model, root, bom, stability, cost: bom_cost(bom), notes,
     size_mm: outer_size(model),
@@ -668,7 +790,17 @@ function make_palette({ pieces }: BrickModel, { sources, apply }: ColourChanges)
 /** Move the model to the origin. */
 function compact(pieces: Piece[], joints: ModelJoint[]): BrickModel {
   const low = (key: "x" | "y" | "z") => pieces.reduce((least, piece) => Math.min(least, piece[key]), Infinity);
-  const [min_x, min_y, min_z] = [low("x"), low("y"), low("z")];
+  const pitch = [stud_pitch_mm, stud_pitch_mm, plate_height_mm];
+  const origin = [low("x"), low("y"), low("z")];
+  const end = [0, 0, 0];
+  for (const p of pieces) if (equipment(p.part)) {
+    const bounds = hardware_bounds(p);
+    for (let i=0; i<3; i++) {
+      origin[i] = Math.min(origin[i], Math.floor(bounds.low[i]/pitch[i] + 1e-6));
+      end[i] = Math.max(end[i], Math.ceil(bounds.high[i]/pitch[i] - 1e-6));
+    }
+  }
+  const [min_x, min_y, min_z] = origin;
   let [nx, ny, nz] = [0, 0, 0];
   for (const piece of pieces) {
     piece.x -= min_x;
@@ -679,6 +811,9 @@ function compact(pieces: Piece[], joints: ModelJoint[]): BrickModel {
     nz = Math.max(nz, piece.z + piece.size_z);
   }
   for (const joint of joints) joint.centre_mm = [joint.centre_mm[0] - min_x * stud_pitch_mm, joint.centre_mm[1] - min_y * stud_pitch_mm, joint.centre_mm[2] - min_z * plate_height_mm];
+  nx = Math.max(nx, end[0]-min_x);
+  ny = Math.max(ny, end[1]-min_y);
+  nz = Math.max(nz, end[2]-min_z);
   return { nx, ny, nz, pieces, joints };
 }
 
@@ -689,8 +824,14 @@ function outer_size({ pieces, nz }: BrickModel): [number, number, number] {
     for (const piece of pieces) {
       let start = piece[axis] * stud_pitch_mm;
       let end = start + piece[size] * stud_pitch_mm;
-      if (piece.mounted_on >= 0 && piece.facing === facings[0]) end = start + plate_height_mm;
-      if (piece.mounted_on >= 0 && piece.facing === facings[1]) start = end - plate_height_mm;
+      if (equipment(piece.part)) {
+        const bounds = hardware_bounds(piece);
+        start = bounds.low[facings[0]];
+        end = bounds.high[facings[0]];
+      } else {
+        if (piece.mounted_on >= 0 && piece.facing === facings[0]) end = start + plate_height_mm;
+        if (piece.mounted_on >= 0 && piece.facing === facings[1]) start = end - plate_height_mm;
+      }
       low = Math.min(low, start);
       high = Math.max(high, end);
     }

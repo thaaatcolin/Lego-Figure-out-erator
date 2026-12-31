@@ -33,6 +33,7 @@ export function pick_triangles(scene: SceneGeometry, triangles: ArrayLike<number
     ...scene,
     positions: pick(scene.positions, 9), colours: pick(scene.colours, 9), uvs: pick(scene.uvs, 6), texture_indices: pick(scene.texture_indices, 1),
     body_ids: scene.body_ids && pick(scene.body_ids, 1), part_ids: scene.part_ids && pick(scene.part_ids, 1), face_ids: scene.face_ids && pick(scene.face_ids, 1), paint: scene.paint && pick(scene.paint, 1),
+    detail: scene.detail && pick(scene.detail, 1), glazing: scene.glazing && pick(scene.glazing, 1),
   };
 }
 

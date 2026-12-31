@@ -52,13 +52,19 @@ function match_distance(source: Lab, target: Lab): number {
 export class ColourMatcher {
   private readonly cache = new Int16Array(32768).fill(-1);
 
-  constructor(readonly allowed: number[]) {}
+  private readonly opaque: number[];
+
+  constructor(readonly allowed: number[]) {
+    // An RGB match alone can never establish that the source is see-through.
+    const solid = allowed.filter((id) => !colours[id].transparent);
+    this.opaque = solid.length ? solid : allowed;
+  }
 
   match(red: number, green: number, blue: number): number {
     const key = ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3);
     if (this.cache[key] < 0) {
       const lab = rgb_to_oklab((red & 248) | (red >> 5), (green & 248) | (green >> 5), (blue & 248) | (blue >> 5));
-      this.cache[key] = nearest(lab, this.allowed);
+      this.cache[key] = nearest(lab, this.opaque);
     }
     return this.cache[key];
   }

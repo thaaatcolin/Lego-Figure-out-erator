@@ -41,6 +41,7 @@ export interface BookPage {
   parts: { part: number; colour: number; quantity: number }[];
   /** Finished sub-assemblies that the builder attaches in this step. */
   attached: Attachment[];
+  instruction?: string;
 }
 
 /** Pieces on a page, the new ones included. */
@@ -83,7 +84,7 @@ export function make_pages({ model, root }: GenerationResult): BookPage[] {
     let last_view = 0;
     assembly.steps.forEach((step, index) => {
       const attached = step.sub_assemblies.map((child) => {
-        const child_name = letters(next_name++);
+        const child_name = assembly === root && model.pieces[child.all_pieces[0]].section === "lid" ? "Lid" : letters(next_name++);
         walk(child, child_name);
         const group = model.pieces[child.steps[0].pieces[0] ?? child.all_pieces[0]].group;
         const joint = model.joints.length > 0 && is_whole_group(child, group) ? model.joints.find((item) => item.child === group) : undefined;
@@ -99,9 +100,21 @@ export function make_pages({ model, root }: GenerationResult): BookPage[] {
         if (line) line.quantity++;
         else counts.set(key, { part, colour, quantity: 1 });
       }
+      let instruction: string | undefined;
+      const kinds = step.pieces.map(id => parts[model.pieces[id].part].kind);
+      if (attached.some(child => child.name === "Lid")) instruction = "Press the lid onto the four rim studs. Lift straight up to remove it.";
+      else if (kinds.includes("wheel_axle")) instruction = kinds.includes("wheel_bush")
+        ? "Fit the half bush against the axle stop. Insert the axle from inside."
+        : "Insert the axle from inside. Keep the stop against the inner face.";
+      else if (kinds.includes("tyre")) instruction = "Seat the tire evenly around the rim.";
+      else if (step.sub_assemblies.some(child => child.all_pieces.length === 2 && child.all_pieces.some(id => parts[model.pieces[id].part].kind === "tyre"))) {
+        instruction = "Press the rim onto the axle from outside. Leave room for the wheel to spin.";
+      } else if (step.sub_assemblies.some(child => child.all_pieces.length <= 3 && child.all_pieces.some(id => parts[model.pieces[id].part].kind === "wheel_axle"))) {
+        instruction = "Fit the bearing with the long end of the axle pointing out.";
+      }
       pages.push({
         label: `${name}${index + 1}`, assembly_name: name, sequence: shown, shown_count: shown.length, added, view: step.view,
-        is_turned: index > 0 && step.view !== last_view, parts: [...counts.values()], attached,
+        is_turned: index > 0 && step.view !== last_view, parts: [...counts.values()], attached, instruction,
       });
       last_view = step.view;
     });
@@ -170,7 +183,8 @@ export async function make_book(result: GenerationResult, title: string, picture
     const per_row = Math.max(1, Math.floor((cell_width - 26) / (icon_size + 2)));
     const box_rows = Math.ceil(page.parts.length / per_row);
     const box_height = page.parts.length > 0 ? box_rows * (icon_size + 5) + 2 : 9;
-    const picture_height = cell_height - box_height - 4;
+    const guidance = page.instruction ? pdf.setFont("helvetica", "normal").setFontSize(9).splitTextToSize(page.instruction, cell_width - 5) as string[] : [];
+    const picture_height = cell_height - box_height - 4 - (guidance.length ? 4 * guidance.length + 5 : 0);
     const pixels = 5.5;
     pdf.addImage(
       pictures.step_picture(shown_pieces(page), new Set(page.added), page.view, Math.round((cell_width - 4) * pixels), Math.round(picture_height * pixels), background),
@@ -190,6 +204,7 @@ export async function make_book(result: GenerationResult, title: string, picture
       const lines = pdf.setFont("helvetica", "bold").setFontSize(11).splitTextToSize(`Attach ${attach_text(page)}`, cell_width - 28) as string[];
       lines.slice(0, 2).forEach((line, order) => text(line, x + 24, y + 5 + 5 * order, 11, { bold: true }));
     }
+    guidance.forEach((line, i) => text(line, x + 2, y + cell_height - 2 - 4 * (guidance.length - i), 9));
     if (page.is_turned) text("Turn the model", x + cell_width - 2, y + cell_height - 2, 9, { bold: true, align: "right" });
     on_progress((index + 1) / pages.length);
     // Let the browser draw the progress bar.

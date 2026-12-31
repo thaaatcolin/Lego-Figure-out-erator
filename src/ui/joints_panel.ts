@@ -43,6 +43,11 @@ export class JointsPanel {
   }
 
   /** Show the tested travel of each joint. */
+  rename_bodies(names: string[]): void {
+    this.body_names = names;
+    this.draw();
+  }
+
   show_result(joints: ModelJoint[]): void {
     this.tested = joints;
     this.choices.forEach((choice, index) => {

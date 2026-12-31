@@ -1,5 +1,6 @@
 import { colours } from "./catalog";
 import { ColourMatcher } from "./colour_match";
+import { has_material_edges, TrimSamples } from "./trim";
 import { cast_lines, SurfaceField, triangle_normal } from "./surface_field";
 import type { GridSize } from "./surface_field";
 import { empty_cell, hidden_cell, plate_height_mm, stud_pitch_mm } from "./types";
@@ -77,17 +78,91 @@ export function voxelize(
   const filled = threshold_cells(flat_coverage, size, vertical_step);
   settle_close_calls(flat_coverage, filled, size, vertical_step);
   add_thin_walls(points, filled, field, size, vertical_step);
+  const features = protect_features(scene, points, filled, coverage, size, vertical_step);
   close_pinholes(filled, coverage, size, vertical_step);
   if (vertical_step === 1) thicken_sheets(filled, size);
   fill_narrow_undersides(filled, size);
+  if (features) for (let i = 0; i < features.length; i++) {
+    if (features[i] === 1) filled[i] = 0;
+    else if (features[i] === 2) filled[i] = 1;
+  }
   const cells = colour_cells(scene, points, filled, field, size, matcher, base_colour, vertical_step);
   // Plain loops, because the mapping form of `from` makes a list of all cells first.
   const rounded = new Uint8Array(coverage.length);
   for (let index = 0; index < rounded.length; index++) rounded[index] = Math.round(Math.min(1, coverage[index]) * 255);
   return {
-    grid: { nx, ny, nz, cells, coverage: rounded },
+    grid: { nx, ny, nz, cells, coverage: rounded, features },
     offset: [offset[0], offset[1], offset[2]],
   };
+}
+
+/** Sample marked triangles in grid space. Prefer an existing incident cell, even at
+ * integer planes, so marking the outside of a wall never adds a second wall.
+ * Empty neighbors of a protected opening are recorded before cosmetic repairs. */
+function protect_features(scene: SceneGeometry, points: Float32Array, filled: Uint8Array, coverage: Float32Array, { nx, ny, nz }: GridSize, step: number): Uint8Array | undefined {
+  if (!scene.detail?.some(Boolean)) return;
+  const mask = new Uint8Array(filled.length);
+  const layer = nx * ny;
+  const counts = [nx, ny, nz / step];
+  const strides = [1, nx, layer * step];
+  const sample = (x: number, y: number, z: number, level: number) => {
+    const point = [x, y, z / step];
+    const cell = point.map((v, a) => clamp_cell(v, counts[a]));
+    const at = cell[0] + nx * cell[1] + layer * step * cell[2];
+    const incident = [at];
+    const air: number[] = [];
+    for (let a = 0; a < 3; a++) {
+      const distance = point[a] - cell[a];
+      for (const sign of [-1, 1]) {
+        if (cell[a] + sign < 0 || cell[a] + sign >= counts[a]) continue;
+        const other = at + sign * strides[a];
+        if (Math.abs(distance - (sign > 0 ? 1 : 0)) < 0.27) incident.push(other);
+        if (level === 3 && !filled[other] && coverage[other] < thin_threshold) air.push(other);
+      }
+    }
+    if (level === 2) {
+      if (filled[at] && coverage[at] < 0.32 && !mask[at]) mask[at] = 3;
+      return;
+    }
+    let best = at;
+    for (const index of incident) {
+      if (filled[index] > filled[best] || (filled[index] === filled[best] && coverage[index] > coverage[best])) best = index;
+      if (level === 3 && !filled[index] && coverage[index] < thin_threshold) air.push(index);
+    }
+    for (let dz = 0; dz < step; dz++) {
+      for (const index of air) if (mask[index + dz * layer] !== 2) mask[index + dz * layer] = 1;
+      mask[best + dz * layer] = 2;
+    }
+  };
+  for (let t = 0; t < scene.detail.length; t++) {
+    const level = scene.detail[t];
+    if (!level) continue;
+    const i = t * 9;
+    const x = points[i], y = points[i + 1], z = points[i + 2];
+    const ux = points[i + 3] - x, uy = points[i + 4] - y, uz = points[i + 5] - z;
+    const vx = points[i + 6] - x, vy = points[i + 7] - y, vz = points[i + 8] - z;
+    // Subdivide both edges independently. Use interior sample points to avoid bleeding onto an adjacent face.
+    const nu = Math.max(1, Math.ceil(2 * Math.hypot(ux, uy, uz / step)));
+    const nv = Math.max(1, Math.ceil(2 * Math.hypot(vx, vy, vz / step)));
+    for (let a = 0; a < nu; a++) {
+      const u = (a + 1 / 3) / nu;
+      const n = Math.max(1, Math.ceil((1 - u) * nv));
+      for (let b = 0; b < n; b++) {
+        const v = (b + 0.5) / n * (1 - u);
+        sample(x + u * ux + v * vx, y + u * uy + v * vy, z + u * uz + v * vz, level);
+      }
+    }
+  }
+  // Simplification may shave small protrusions, never sever a bridge between two neighbors.
+  const tips: number[] = [];
+  for (let i = 0; i < mask.length; i++) if (mask[i] === 3) {
+    let neighbours = 0;
+    for_each_neighbour(i, nx, ny, nz, other => neighbours += filled[other]);
+    if (step === 1 && neighbours === 1) tips.push(i);
+    mask[i] = 0;
+  }
+  for (const i of tips) filled[i] = 0;
+  return mask;
 }
 
 /** Repair isolated holes in a continuous sheet. Opposite edges alone can be a
@@ -384,7 +459,7 @@ function colour_cells(
     cells[index] = neighbours === 6 ? hidden_cell : base_colour;
   }
   const { paint } = scene;
-  if (!scene.has_colour && !paint?.some((colour) => colour >= 0)) return cells;
+  if (!scene.has_colour && !scene.glazing && !paint?.some((colour) => colour >= 0)) return cells;
 
   const votes = new Map<number, number>();
   const key_stride = colours.length;
@@ -392,6 +467,8 @@ function colour_cells(
   const colour_at = (triangle: number, weight_b: number, weight_c: number): number => {
     const painted = paint?.[triangle] ?? -1;
     if (painted >= 0) return painted;
+    const glass = scene.glazing?.[triangle] ?? -1;
+    if (glass >= 0) return glass;
     if (!scene.has_colour) return base_colour;
     if (flat_colours[triangle] === -1) {
       const at = triangle * 9;
@@ -405,7 +482,8 @@ function colour_cells(
   const counts = [nx, ny, nz];
   // Sample thin trim and window borders between plate centers. Normalize the
   // votes by actual face area so extra rays do not bias side colors.
-  const lines_per_cell = [field.per_stud, field.per_stud, field.per_stud === 3 ? 2 : 1];
+  const fine_trim = vertical_step === 1 && field.per_stud === 3 && has_material_edges(scene);
+  const lines_per_cell = [field.per_stud, field.per_stud, fine_trim ? 4 : field.per_stud === 3 ? 2 : 1];
   const strides = [1, nx, nx * ny];
   /** Distance that a surface can be from its cell, about one stud. */
   const reach = [1.3, 1.3, 3];
@@ -417,6 +495,9 @@ function colour_cells(
   for (let across = 0; across < 3; across++) {
     const [first, second] = [(across + 1) % 3, (across + 2) % 3];
     const per_cell: [number, number] = [lines_per_cell[first], lines_per_cell[second]];
+    const trim = fine_trim && across !== 2
+      ? [0,1].map(() => new TrimSamples(counts[first], counts[second], per_cell, key_stride))
+      : undefined;
     const area = (across === 2 ? stud_pitch_mm : plate_height_mm) / (per_cell[0] * per_cell[1]);
     const line_count = counts[first] * per_cell[0];
     const starts = new Int32Array(line_count * counts[second] * per_cell[1]).fill(-1);
@@ -426,7 +507,12 @@ function colour_cells(
       starts[line] = depths.length;
       depths.push(depth);
       line_colours.push(colour_at(triangle, weight_b, weight_c));
-      weights.push((paint?.[triangle] ?? -1) >= 0 ? paint_weight : 1);
+      const level = scene.detail?.[triangle];
+      const priority = level === 1 || level === 3 ? 5 : level === 2 ? 0.15 : 1;
+      // Preserve thin panes against their backing. Within a multi-material body the
+      // glazing competes on its actual surface area so it cannot erase the pillars.
+      const panel = scene.glass_bodies?.[scene.body_ids?.[triangle] ?? 0];
+      weights.push((paint?.[triangle] ?? -1) >= 0 ? paint_weight * Math.max(1, priority) : panel ? priority * 2.5 : priority);
     });
     const place = [0, 0, 0];
     const voxel = across === 2 ? 1 : 1 / field.per_stud;
@@ -460,12 +546,14 @@ function colour_cells(
             const index = base + cell * strides[across];
             if (!filled[index]) continue;
             const key = (index - (Math.floor(index / strides[2]) % vertical_step) * strides[2]) * key_stride + line_colours[order[at]];
+            if (trim && other === undefined && weights[order[at]] >= 1) trim[Number(side > 0)].hits[line] = key + 1;
             votes.set(key, (votes.get(key) ?? 0) + area * weights[order[at]] * (gap <= deep_view[across] ? hidden_view : across === 2 && side === -1 ? bottom_view : 1));
             break;
           }
         }
       }
     }
+    trim?.forEach(side => side.reinforce(votes, stud_pitch_mm * paint_weight));
   }
   const best_votes = new Map<number, [number, number]>();
   for (const [key, count] of votes) {

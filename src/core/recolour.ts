@@ -1,9 +1,31 @@
-import { is_available } from "./catalog";
+import { is_available, parts } from "./catalog";
 import { bom_cost, make_bom } from "./exports";
-import type { GenerationResult } from "./types";
+import type { GenerationResult, Piece } from "./types";
+import type { BrickEdits } from "../input/project";
 
 /** A piece and its colour before a change. */
 export type PieceColour = [piece: number, colour: number];
+
+/** Order in the generated array may change even when the physical piece stays in place. */
+export function piece_key(p: Piece): string {
+  return [parts[p.part].rebrickable, p.x, p.y, p.z, p.size_x, p.size_y, p.size_z, p.facing, p.group, p.section ?? "", p.wheel_set ?? ""].join("/");
+}
+
+export function replay_edits(result: GenerationResult, edits: BrickEdits) {
+  const ids = new Map(result.model.pieces.map((p, i) => [piece_key(p), i]));
+  const painted: PieceColour[] = [];
+  const selected: number[] = [];
+  for (const [key, colour] of edits.painted) {
+    const id = ids.get(key);
+    if (id !== undefined && is_available(result.model.pieces[id].part, colour)) painted.push([id, colour]);
+  }
+  for (const key of edits.selected) {
+    const id = ids.get(key);
+    if (id !== undefined) selected.push(id);
+  }
+  if (painted.length) restore_colours(result, painted);
+  return { painted, selected, lost: edits.painted.length - painted.length };
+}
 
 /**
  * Change the colour of finished pieces. The layout stays the same, so a piece changes only when its part exists in that colour.

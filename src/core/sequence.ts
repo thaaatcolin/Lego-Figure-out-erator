@@ -1,4 +1,5 @@
 import { parts } from "./catalog";
+import { equipment } from "./wheel_parts";
 import type { Joint } from "./stability";
 import type { Assembly, BrickModel, ModelJoint, Step } from "./types";
 
@@ -111,7 +112,55 @@ export function plan_steps(model: BrickModel, joints: Joint[][], pieces_per_step
   const pieces_of_group = (group: number) => model.pieces.flatMap((_, id) => (building_group(model, id) === group ? [id] : []));
   const build_group = (group: number, attach_from_side: boolean): Assembly =>
     build(pieces_of_group(group), attach_from_side, model.joints.filter(({ parent }) => parent === group));
-  return build_group(0, false);
+  const bearings = model.pieces.flatMap((p, id) => p.wheel_set !== undefined && p.mounted_on < 0 ? [id] : []);
+  if (bearings.length) {
+    const chassis = build(model.pieces.flatMap((p,id) => equipment(p.part) ? [] : [id]), false);
+    const mounted = (id: number, kind: string) => model.pieces.findIndex(p => p.mounted_on === id && parts[p.part].kind === kind);
+    for (const id of bearings) {
+      const shaft = mounted(id, "wheel_axle");
+      const spacer = mounted(shaft, "wheel_bush");
+      const rim = mounted(shaft, "wheel");
+      const tyre = mounted(rim, "tyre");
+      const view = [0,1,2,3][model.pieces[id].facing];
+      // The shoulder is on the inside. Insert the shaft before locking the bearing into the chassis.
+      const insert = (assembly: Assembly): void => {
+        const index = assembly.steps.findIndex(step => step.pieces.includes(id));
+        if (index < 0) {
+          const child = assembly.steps.flatMap(s => s.sub_assemblies).find(child => child.all_pieces.includes(id))!;
+          insert(child);
+        } else {
+          const step = assembly.steps[index];
+          const split = step.pieces.indexOf(id);
+          const all_pieces = [id,shaft,spacer].filter(i=>i>=0);
+          const unit = { id: next_id++, all_pieces, attach_from_side: false, steps: [
+            { view, pieces: [id], sub_assemblies: [] },
+            { view, pieces: all_pieces.slice(1), sub_assemblies: [] },
+          ] };
+          const before = step.pieces.slice(0, split);
+          const after = step.pieces.slice(split+1);
+          assembly.steps.splice(index, 1, ...(before.length ? [{ ...step, pieces: before }] : []),
+            { pieces: [], sub_assemblies: [unit], view: step.view }, ...(after.length ? [{ ...step, pieces: after }] : []));
+        }
+        assembly.all_pieces.push(shaft);
+        if (spacer >= 0) assembly.all_pieces.push(spacer);
+      };
+      insert(chassis);
+      const wheel = { id: next_id++, all_pieces: [rim,tyre], attach_from_side: true, steps: [
+        { view, pieces: [rim], sub_assemblies: [] },
+        { view, pieces: [tyre], sub_assemblies: [] },
+      ] };
+      chassis.steps.push({ view, pieces: [], sub_assemblies: [wheel] });
+      chassis.all_pieces.push(rim,tyre);
+    }
+    return chassis;
+  }
+  const lid = model.pieces.flatMap((p,id) => p.section === "lid" ? [id] : []);
+  if (!lid.length) return build_group(0, false);
+  const base = build(model.pieces.flatMap((p,id) => p.section ? [] : [id]), false);
+  const cover = build(lid, false);
+  base.steps.push({ pieces: [], sub_assemblies: [cover], view: 0 });
+  base.all_pieces.push(...cover.all_pieces);
+  return base;
 }
 
 function building_group(model: BrickModel, id: number): number {
@@ -151,6 +200,7 @@ export function automatic_step_size(piece_count: number): number {
 function comes_before(model: BrickModel, first: number, second: number): boolean {
   if (model.pieces[second].mounted_on === first) return true;
   if (model.pieces[first].mounted_on === second) return false;
+  if (model.pieces[first].z === model.pieces[second].z) return parts[model.pieces[second].part].kind === "bow";
   return model.pieces[first].z < model.pieces[second].z;
 }
 
@@ -169,7 +219,7 @@ function sort_for_building(model: BrickModel, ids: number[]): number[] {
     const piece = model.pieces[id];
     const row = Math.floor(piece.y / zone);
     const column = row % 2 === 0 ? piece.x : model.nx - piece.x;
-    return [piece.z, piece.mounted_on >= 0 ? 1 : 0, row, column, piece.y];
+    return [piece.z, piece.mounted_on >= 0 || parts[piece.part].kind === "bow" ? 1 : 0, row, column, piece.y];
   };
   return ids
     .map((id) => ({ id, key: key(id) }))
@@ -187,7 +237,9 @@ function group_by_height(model: BrickModel, sorted: number[]): number[][] {
   const levels: number[][] = [];
   for (const id of sorted) {
     const last = levels[levels.length - 1];
-    if (last && model.pieces[last[0]].z === model.pieces[id].z) last.push(id);
+    // A bow overhangs a plate at its own base level. Install the entire supporting course first.
+    if (last && model.pieces[last[0]].z === model.pieces[id].z &&
+        (parts[model.pieces[last[0]].part].kind === "bow") === (parts[model.pieces[id].part].kind === "bow")) last.push(id);
     else levels.push([id]);
   }
   return levels;

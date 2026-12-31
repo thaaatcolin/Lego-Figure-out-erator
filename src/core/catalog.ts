@@ -15,6 +15,7 @@ export interface Part {
 }
 
 export interface Colour {
+  transparent: boolean;
   name: string;
   rgb: [number, number, number];
   rebrickable: number;
@@ -28,6 +29,7 @@ const common_set_count = 40;
 export const catalog_timestamp: number = data.timestamp;
 
 export const colours: Colour[] = data.colours.map((entry) => ({
+  transparent: entry.name.startsWith("Trans-"),
   name: entry.name,
   rgb: [0, 2, 4].map((offset) => parseInt(entry.rgb.slice(offset, offset + 2), 16)) as [number, number, number],
   rebrickable: entry.rebrickable,
@@ -47,7 +49,7 @@ data.parts.forEach((entry, part) => {
   }
 });
 
-/** True when LEGO sets from 2020 or later contain this part in this colour. */
+/** A part and color combination observed in the catalog source. */
 export function is_available(part: number, colour: number): boolean {
   return set_counts[part * colour_count + colour] > 0;
 }
@@ -71,7 +73,7 @@ export function parts_of_kind(kind: PartKind): number[] {
 
 const joint_kinds: ReadonlySet<PartKind> = new Set<JointPartKind>(["pin_brick", "holed_plate", "round_brick", "turntable_base", "turntable_top", "pin", "bush", "axle"]);
 /** Joint parts that sit inside the holes of other parts. They take no cells of their own. */
-const inserted_kinds: ReadonlySet<PartKind> = new Set<JointPartKind>(["turntable_top", "pin", "bush", "axle"]);
+const inserted_kinds: ReadonlySet<PartKind> = new Set<PartKind>(["turntable_top", "pin", "bush", "axle", "wheel", "tyre", "wheel_axle", "wheel_bush"]);
 
 export function is_joint_part(part: number): boolean {
   return joint_kinds.has(parts[part].kind);
@@ -83,7 +85,7 @@ export function is_inserted_part(part: number): boolean {
 
 /** Colours in which most of the catalog is easy to buy. */
 export const common_colours: number[] = colours.flatMap((_, colour) => {
-  const normal_parts = parts.flatMap((_, part) => (is_joint_part(part) ? [] : [part]));
+  const normal_parts = parts.flatMap(({kind}, part) => ["brick","plate","tile","slope","cheese_slope","inverted_slope","side_stud_brick"].includes(kind) ? [part] : []);
   const common_parts = normal_parts.filter((part) => is_common(part, colour)).length;
   return common_parts >= normal_parts.length * 0.7 ? [colour] : [];
 });
@@ -116,6 +118,9 @@ export function estimate_unit_cost(part: number, colour: number): number {
     pin: 0.03,
     bush: 0.03,
     axle: 0.15,
+    round: 0.045 + 0.025 * studs, round_tile: 0.06 + 0.018 * studs, grille: 0.08, cone: 0.09,
+    corner: 0.08, wedge: 0.1, bow: 0.07 + 0.024 * studs, arch: 0.17, panel: 0.18, window: 0.26, windscreen: 0.65,
+    wheel: 0.34, tyre: 0.65, wheel_axle: 0.12, wheel_bush: 0.06,
   };
   const set_count = set_counts[part * colour_count + colour];
   const rarity = set_count >= common_set_count ? 1 : set_count >= 10 ? 1.5 : 2.5;
@@ -126,6 +131,10 @@ export function estimate_unit_cost(part: number, colour: number): number {
 export function piece_mass(part: number): number {
   const { kind, length, width, height } = parts[part];
   const studs = length * width;
+  if (kind === "tyre") return ({ "18977": 1.5, "92402": 3, "56898": 5.5, "55976": 12.7, "32019": 14, "44771": 22, "56907": 34 } as Record<string, number>)[parts[part].rebrickable] ?? 8;
+  if (kind === "wheel") return ({ "56145": 4.5, "86652": 7, "49294": 16 } as Record<string, number>)[parts[part].rebrickable] ?? 2.1;
+  if (kind === "wheel_axle") return parts[part].rebrickable === "15462" ? 0.95 : 0.65;
+  if (kind === "wheel_bush") return 0.12;
   if (kind === "pin") return 0.2;
   if (kind === "bush") return 0.15;
   if (kind === "axle") return 0.055 * height;

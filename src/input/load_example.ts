@@ -6,10 +6,10 @@ import { from_step_meshes } from "./load_model";
 import { linear_to_srgb } from "./step_text";
 import type { StepNode } from "./step_text";
 
-/** The optional suggested palettes apply only to two uncolored demo files. */
+/** Suggested palettes apply only to uncolored examples. */
 export const example_settings = {
-  cybertruck: { name: "Cybertruck", up: "z", detail: 1800 },
-  airstream: { name: "Airstream", up: "y", detail: 2720 },
+  cybertruck: { name: "Cybertruck", up: "z", detail: 1775 },
+  airstream: { name: "Airstream", up: "y", detail: 3250 },
   waverunner: { name: "Waverunner", up: "y", detail: 1200, suggested: ["Medium Azure", "Black", "White", "Black", "Black"] },
   cooler: { name: "Coleman cooler", up: "y", detail: 1000 },
   box: { name: "Greenmade 27G box", up: "y", detail: 1200, suggested: ["Black", "Yellow"] },

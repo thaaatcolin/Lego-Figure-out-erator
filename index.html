@@ -11,11 +11,12 @@
 </head>
 <body>
 <header>
-  <h1>Figure-out-erato</h1>
+  <h1><img src="/docs/images/banner.svg" alt="Figure-out-erato" width="1280" height="420"></h1>
   <p id="file_name"></p>
   <nav role="tablist" aria-label="Views">
     <button role="tab" id="tab_source" aria-controls="stage" aria-selected="true">Source</button>
     <button role="tab" id="tab_model" aria-controls="stage" aria-selected="false" disabled>Brick model</button>
+    <button role="tab" id="tab_compare" aria-controls="comparison" aria-selected="false" disabled>Compare</button>
     <button role="tab" id="tab_steps" aria-controls="stage" aria-selected="false" disabled>Build steps</button>
     <button role="tab" id="tab_film" aria-controls="stage" aria-selected="false" disabled>Timelapse</button>
     <button role="tab" id="tab_parts" aria-controls="parts_view" aria-selected="false" disabled>Parts list</button>
@@ -26,7 +27,13 @@
     <section>
       <h2>Source</h2>
       <label class="drop" id="drop_zone" for="file_input"><strong>Open a picture or 3D file</strong><span>PNG, JPG, WebP, STL, OBJ, GLB, STEP</span></label>
-      <input type="file" id="file_input" class="visually_hidden" accept=".png,.jpg,.jpeg,.webp,.gif,.bmp,.stl,.obj,.glb,.gltf,.step,.stp">
+      <input type="file" id="file_input" class="visually_hidden" accept=".foe,.png,.jpg,.jpeg,.webp,.gif,.bmp,.stl,.obj,.glb,.gltf,.step,.stp">
+      <div class="row" id="project_tools">
+        <button type="button" id="open_project">Open project</button>
+        <button type="button" id="save_project" title="Save a local .foe file with the source, edits, settings and parts inventory">Save project</button>
+        <input type="file" id="project_input" class="visually_hidden" accept=".foe">
+      </div>
+      <p class="hint" role="status" id="project_status" hidden></p>
       <div class="row" id="samples">
         <button type="button" data-sample="duck">Duck</button>
         <button type="button" data-sample="house">House</button>
@@ -62,11 +69,25 @@
     </section>
     <section id="components_section" hidden>
       <h2>Components</h2>
+      <details id="organize">
+        <summary>Rename and group</summary>
+        <div class="organize_body">
+          <label class="field">Name<input id="component_name" type="text" maxlength="100" placeholder="Part or group name"></label>
+          <div class="row"><button type="button" id="rename_component">Rename part</button><button type="button" id="new_group">New group</button></div>
+          <label class="field">Destination<select id="group_destination"></select></label>
+          <button type="button" id="move_components">Move selection</button>
+          <div class="row" id="manage_group" hidden><button type="button" id="rename_group">Rename group</button><button type="button" id="dissolve_group">Ungroup all</button></div>
+          <p class="hint" id="organize_status" role="status"></p>
+          <label class="field" id="lid_body_field">Lift-off lid<select id="lid_body"></select></label>
+          <p class="hint" id="lid_body_note">Choose a cover above the body. Use plates and enable lift-off lids under Pieces.</p>
+        </div>
+      </details>
     </section>
     <section id="paint_section" hidden>
       <h2>Paint the source</h2>
       <fieldset class="segments" id="select_mode"><legend>A click selects</legend>
-        <label><input type="radio" name="select_mode" value="components" checked>Components</label>
+        <label><input type="radio" name="select_mode" value="materials" checked>Material</label>
+        <label><input type="radio" name="select_mode" value="components">Body</label>
         <label><input type="radio" name="select_mode" value="faces">Faces</label>
       </fieldset>
       <div id="face_options" hidden>
@@ -75,6 +96,7 @@
             <option value="single">One face</option>
             <option value="smooth">Connected surface</option>
             <option value="plane">Same plane</option>
+            <option value="shape">Repeated or mirrored shape</option>
             <option value="colour">Same or similar color</option>
           </select>
         </label>
@@ -83,6 +105,18 @@
       </div>
       <label class="field" id="face_angle_field" hidden><span>A face ends at an edge sharper than <output id="face_angle_value"></output></span><input type="range" id="face_angle" min="1" max="60" step="1" value="25"></label>
       <p class="hint" id="paint_status" role="status"></p>
+      <div id="material_choices" hidden></div>
+      <div class="row" id="detail_controls">
+        <select id="detail_level" aria-label="Selected detail">
+          <option value="1">Preserve detail</option>
+          <option value="3">Keep opening</option>
+          <option value="2">Simplify</option>
+          <option value="0">Normal detail</option>
+        </select>
+        <button type="button" id="apply_detail">Apply</button>
+      </div>
+      <p id="detail_status" class="hint" role="status" hidden></p>
+      <button type="button" id="clear_detail" hidden>Clear detail settings</button>
       <div id="paint_picker"></div>
       <button type="button" id="use_source_colour">Use the source color</button>
       <ul id="painted" aria-label="Chosen colors"></ul>
@@ -116,15 +150,34 @@
     </section>
     <section>
       <h2>Pieces</h2>
+      <button type="button" id="open_library">Browse parts library</button>
       <fieldset class="segments"><legend>Detail</legend>
         <label><input type="radio" name="piece_style" value="bricks">Bricks only</label>
-        <label><input type="radio" name="piece_style" value="bricks_and_plates">Bricks and plates</label>
+        <label><input type="radio" name="piece_style" value="bricks_and_plates">Full library</label>
       </fieldset>
       <div data-show="piece_style=bricks_and_plates">
         <label class="check"><input type="checkbox" id="use_slopes">Slopes on angled surfaces</label>
+        <label class="check"><input type="checkbox" id="use_special">Use shaped parts and panels</label>
+        <label class="check"><input type="checkbox" id="use_wheels">Fit wheels, tires and axles</label>
+        <label class="field" data-show="use_wheels=true">Preferred tire<select id="preferred_tyre"></select></label>
+        <label class="check"><input type="checkbox" id="removable_lids">Build lift-off lids separately</label>
         <label class="check"><input type="checkbox" id="use_tiles">Smooth tiles on top</label>
         <label class="check"><input type="checkbox" id="use_side_studs">Sideways tiles on flat walls (SNOT)</label>
       </div>
+    </section>
+    <section id="inventory_section">
+      <h2>My parts</h2>
+      <p class="hint" id="inventory_status" role="status">Import a parts list to see what you already have and what to buy.</p>
+      <div class="row">
+        <button type="button" id="open_inventory">Import CSV or XML</button>
+        <button type="button" id="clear_inventory" hidden>Clear</button>
+        <input type="file" id="inventory_input" class="visually_hidden" accept=".csv,.xml,.tsv">
+      </div>
+      <label class="check" id="stock_option" hidden><input type="checkbox" id="use_inventory">Prefer parts I own when generating</label>
+      <button type="button" id="edit_stock">Edit my collection</button>
+      <details><summary>Supported lists</summary>
+        <p class="hint">Rebrickable CSV, BrickLink inventory or wanted-list XML, Pick a Brick CSV, or this app’s parts-list.csv. Use quantities you own. A new import replaces the list. The list stays on this device and is included in saved projects.</p>
+      </details>
     </section>
     <section>
       <h2>Colors</h2>
@@ -162,15 +215,53 @@
       <label class="field">Pieces per step (0 = automatic)<input type="number" id="pieces_per_step" min="0" max="50" step="1"></label>
       <div class="row"><button type="button" id="another_layout">Try another layout</button><button type="button" id="reset_controls">Reset</button></div>
     </section>
-    <p class="legal">LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize or endorse this app. Part data: Rebrickable.</p>
+    <a id="offline_link" download="Figure-out-erato.html" href="./Figure-out-erato.html">Download the offline app</a>
+    <p class="legal">LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize or endorse this app. Part data from Rebrickable.</p>
   </form>
   <div id="generate_bar"><p id="generate_note" role="status"></p><button type="button" class="primary" id="generate">Generate the model</button></div>
   <div id="views">
+    <div id="comparison" hidden>
+      <div class="compare_toolbar">
+        <label>Compare with<select id="compare_with"><option value="source">Source</option><option value="pin" disabled>Pinned build</option></select></label>
+        <label>View<select id="compare_angle"><option value="side">Side</option><option value="opposite">Opposite side</option><option value="end">End</option><option value="top">Top</option><option value="picture" hidden>Picture</option></select></label>
+        <label>Display<select id="compare_mode"><option value="wipe">Slider</option><option value="difference">Differences</option><option value="both">Side by side</option></select></label>
+      </div>
+      <div id="compare_images">
+        <div class="compare_frame">
+          <canvas id="compare_canvas" aria-label="Aligned profiles of the reference and current model"></canvas>
+          <span id="compare_divider" aria-hidden="true">↔</span>
+        </div>
+        <canvas id="compare_second" aria-label="Current model" hidden></canvas>
+      </div>
+      <input id="compare_slider" type="range" min="0" max="100" value="50" aria-label="Move divider between reference and current build">
+      <div class="compare_labels">
+        <div><strong id="compare_left">Source</strong><p class="hint" id="compare_stats_left"></p></div>
+        <div><strong>Current build</strong><p class="hint" id="compare_stats_right"></p></div>
+      </div>
+      <div id="compare_key" hidden><span>Only in reference</span><span>Only in current</span><span>Both</span></div>
+      <p id="compare_score" role="status"></p>
+      <div class="compare_actions">
+        <button type="button" id="pin_build">Pin this build</button>
+        <button type="button" id="smaller_build">Fewer pieces</button>
+        <button type="button" id="larger_build">More detail</button>
+        <button type="button" id="restore_build" hidden>Restore pinned build</button>
+      </div>
+      <p class="hint" id="compare_help"></p>
+      <details><summary>How to read the scores</summary>
+        <p class="hint">Both views use the same direction and fit the longest dimension to the same scale. Outline is the overlap divided by the union of visible pixels. Color compares the nearest palette colors where the silhouettes overlap. Scores describe this view only. Studs, cosmetic seams and transparency are ignored.</p>
+      </details>
+    </div>
     <div id="stage">
       <canvas id="canvas" aria-label="3D view of the brick model. Drag to turn it."></canvas>
       <canvas id="source_picture" aria-label="The source picture" hidden></canvas>
       <p id="source_hint" hidden></p>
       <div id="motion" hidden></div>
+      <div id="lid_controls" class="stage_controls" hidden>
+        <label for="lid_lift">Lift lid</label>
+        <input type="range" min="0" max="100" step="1" value="0" id="lid_lift">
+        <output for="lid_lift" id="lid_height">Closed</output>
+        <button type="button" id="lid_toggle">Open</button>
+      </div>
       <div id="step_overlay" hidden>
         <strong id="step_label"></strong>
         <ul id="step_parts"></ul>
@@ -197,10 +288,28 @@
       <div id="progress" role="status" hidden><span id="progress_text"></span><div><i id="progress_bar"></i></div></div>
       <p id="error" role="alert" hidden></p>
     </div>
-    <div id="parts_view" hidden><div class="scroll"><table><thead><tr><th>Part</th><th>Name</th><th>Color</th><th class="number">Qty</th><th class="number">Est. cost</th></tr></thead><tbody id="parts_body"></tbody></table></div></div>
+    <div id="parts_view" hidden>
+      <div class="row" id="shopping" hidden>
+        <strong id="purchase_summary"></strong>
+        <label class="check"><input type="checkbox" id="only_missing">Show only parts to buy</label>
+        <button type="button" id="buy_xml">Save missing parts (XML)</button>
+      </div>
+      <div class="scroll"><table>
+        <thead><tr><th>Part</th><th>Name</th><th>Color</th><th class="number">Qty</th>
+          <th class="number stock_column">Owned &amp; used</th><th class="number stock_column">To buy</th>
+          <th class="number" id="price_heading">Est. cost</th>
+        </tr></thead>
+        <tbody id="parts_body"></tbody>
+      </table></div>
+    </div>
     <footer>
       <dl id="stats"></dl>
       <ul id="notes"></ul>
+        <div class="row" id="connection_tools" hidden>
+          <select id="connection_piece" aria-label="Repairs and high-load connections"></select>
+          <button type="button" id="find_connection">Find in build steps</button>
+          <button type="button" id="restore_step" hidden>Show full step</button>
+        </div>
       <div class="row" id="export_row">
         <button type="button" class="primary" id="save_book">Save instructions (PDF)</button>
         <button type="button" id="save_package">Save parts files (ZIP)</button>
@@ -210,6 +319,35 @@
     </footer>
   </div>
 </main>
+<dialog id="library" aria-labelledby="library_heading">
+  <div class="library_header">
+    <h2 id="library_heading">Parts library</h2>
+    <button type="button" id="close_library">Done</button>
+  </div>
+  <div id="library_filters">
+    <input type="search" id="library_search" placeholder="Search name or part number" aria-label="Search parts">
+    <select id="library_family" aria-label="Part category"></select>
+    <select id="library_scope" aria-label="Parts to show">
+      <option value="all">All parts</option>
+      <option value="build">In this build</option>
+      <option value="collection">In my collection</option>
+    </select>
+  </div>
+  <div class="library_body">
+    <div id="library_matches" aria-label="Matching parts"></div>
+    <div id="part_detail">
+      <div id="part_view"></div>
+      <h3 id="part_name"></h3>
+      <p id="part_links"></p>
+      <p class="hint" id="part_fit"></p>
+      <label class="field">Color<select id="part_color"></select></label>
+      <p class="hint" id="part_info"></p>
+      <label class="field">I own<input type="number" id="part_count" min="0" max="1000000" step="1"></label>
+      <button type="button" id="update_count" class="primary">Update collection</button>
+    </div>
+  </div>
+  <p role="status" class="hint" id="library_status"></p>
+</dialog>
 <script type="module" src="/src/ui/main.ts"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ import type { Random } from "./random";
 import { empty_cell, hidden_cell } from "./types";
 import { for_each_neighbour } from "./voxelize";
 import type { Facing, PartKind, Piece, PieceStyle, VoxelGrid } from "./types";
+import { cut_corner, place_bows, place_glazing } from "./special";
 
 export const facing_steps: [number, number][] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 
@@ -15,6 +16,7 @@ const view_directions = [[1, 0, 0, 4], [-1, 0, 0, 4], [0, 1, 0, 4], [0, -1, 0, 4
 export interface LayoutOptions {
   style: PieceStyle;
   use_slopes: boolean;
+  use_special?: boolean;
   use_tiles: boolean;
   use_side_studs: boolean;
   /** Allow only parts that many sets contain. */
@@ -89,7 +91,7 @@ export class Layout {
   /** True when a slope, a side tile or an extra piece must not use this cell. */
   is_reserved(x: number, y: number, z: number): boolean {
     const index = this.index_of(x, y, z);
-    return this.reserved !== undefined && index >= 0 && this.reserved[index] !== 0;
+    return index >= 0 && !!(this.reserved?.[index] || this.grid.features?.[index]);
   }
 
   is_filled(x: number, y: number, z: number): boolean {
@@ -143,7 +145,10 @@ export class Layout {
   private set_owner(piece: Piece, id: number): void {
     for (let z = piece.z; z < piece.z + piece.size_z; z++)
       for (let y = piece.y; y < piece.y + piece.size_y; y++)
-        for (let x = piece.x; x < piece.x + piece.size_x; x++) this.owner[x + this.nx * y + this.layer * z] = id;
+        for (let x = piece.x; x < piece.x + piece.size_x; x++) {
+          if (z === piece.z && parts[piece.part].kind === "bow" && is_back_cell(piece,x,y)) continue;
+          this.owner[x + this.nx * y + this.layer * z] = id;
+        }
   }
 
   /** Visit every piece that holds this one: joined studs, side tiles, and the brick behind a side tile. */
@@ -161,7 +166,7 @@ export class Layout {
     for (let y = piece.y; y < piece.y + piece.size_y; y++) {
       for (let x = piece.x; x < piece.x + piece.size_x; x++) {
         if (has_tube(piece, x, y)) {
-          const below = this.owner_at(x, y, piece.z - 1);
+          const below = this.owner_at(x, y, tube_level(piece,x,y) - 1);
           if (below >= 0 && has_stud(this.pieces[below]!, x, y)) visit(below);
         }
         if (has_stud(piece, x, y)) {
@@ -211,6 +216,7 @@ export class Layout {
 
   /** True when a person sees this cell from a distance, and not only through a narrow gap. */
   is_in_view(x: number, y: number, z: number): boolean {
+    if (this.grid.features?.[this.index_of(x, y, z)] === 2) return true;
     return view_directions.some(([step_x, step_y, step_z, distance]) => {
       for (let step = 1; step <= distance; step++) if (this.is_filled(x + step * step_x, y + step * step_y, z + step * step_z)) return false;
       return true;
@@ -218,7 +224,7 @@ export class Layout {
   }
 
   private can_tile(x: number, y: number, z: number): boolean {
-    return z > 0 && !this.is_filled(x, y, z + 1) && this.is_filled(x, y, z - 1);
+    return z > 0 && this.owner_at(x,y,z+1) < 0 && !this.is_filled(x, y, z + 1) && this.is_filled(x, y, z - 1);
   }
 
   /** Colour of a brick in this cell, or empty_cell when a brick does not fit. */
@@ -347,7 +353,9 @@ export class Layout {
   }
 
   fill_all(random: Random): void {
+    if (this.options.use_special) place_glazing(this);
     if (this.options.use_slopes) {
+      if (this.options.use_special) place_bows(this);
       this.place_slopes("slope");
       this.place_slopes("inverted_slope");
       if (this.options.style !== "bricks") this.place_cheese_slopes();
@@ -580,12 +588,26 @@ export function is_back_cell(piece: Piece, x: number, y: number): boolean {
 export function has_stud(piece: Piece, x: number, y: number): boolean {
   switch (parts[piece.part].kind) {
     case "tile":
+    case "round_tile":
+    case "grille":
+    case "bow":
     case "cheese_slope":
     case "turntable_base":
     case "pin":
+    case "wheel":
+    case "tyre":
+    case "wheel_bush":
+    case "wheel_axle":
     case "bush":
     case "axle": return false;
     case "slope": return is_back_cell(piece, x, y);
+    case "panel": return piece.size_z === 6;
+    case "windscreen": {
+      const across = piece.facing % 2 === 0 ? y-piece.y : x-piece.x;
+      return is_back_cell(piece,x,y) && (across === 0 || across === 3);
+    }
+    case "corner":
+    case "wedge": return !cut_corner(piece,x,y);
     default: return true;
   }
 }
@@ -594,5 +616,12 @@ export function has_stud(piece: Piece, x: number, y: number): boolean {
 export function has_tube(piece: Piece, x: number, y: number): boolean {
   // The base of a turntable carries the top, so the top has no free tubes.
   if (piece.mounted_on >= 0) return false;
-  return parts[piece.part].kind !== "inverted_slope" || is_back_cell(piece, x, y);
+  const kind = parts[piece.part].kind;
+  if (kind === "corner" || kind === "wedge") return !cut_corner(piece,x,y);
+  if (kind === "arch") return piece.size_x === 3 ? x !== piece.x+1 : y !== piece.y+1;
+  return kind !== "inverted_slope" || is_back_cell(piece, x, y);
+}
+
+export function tube_level(piece: Piece, x: number, y: number): number {
+  return piece.z + Number(parts[piece.part].kind === "bow" && is_back_cell(piece,x,y));
 }

@@ -48,8 +48,10 @@ export class SourceScene {
       texture.needsUpdate = true;
       return texture;
     })];
-    const make = (is_selected: boolean) => maps.map((map) => new MeshLambertMaterial({
-      side: DoubleSide, flatShading: true, vertexColors: true, ...(map ? { map } : {}), ...(is_selected ? { emissive: selected_colour, emissiveIntensity: 0.75 } : {}),
+    const make = (is_selected: boolean) => [...maps, undefined].map((map, index) => new MeshLambertMaterial({
+      side: DoubleSide, flatShading: true, vertexColors: true, ...(map ? { map } : {}),
+      ...(is_selected ? { emissive: selected_colour, emissiveIntensity: 0.75 } : {}),
+      ...(index === maps.length ? { transparent: true, opacity: 0.55, depthWrite: false } : {}),
     }));
     this.materials = make(false);
     this.selected_materials = make(true);
@@ -139,10 +141,13 @@ function split_by_part({ part_ids, part_names, positions }: SceneGeometry): numb
 function make_component(source: SceneGeometry, triangles: number[], materials: MeshLambertMaterial[]): Mesh<BufferGeometry, MeshLambertMaterial[]> {
   const { positions, colours, uvs, texture_indices, paint } = source;
   const is_painted = (triangle: number) => paint !== undefined && paint[triangle] >= 0;
-  // Paint covers a texture.
-  const texture_of = (triangle: number) => (is_painted(triangle) ? -1 : texture_indices[triangle]);
+  // Paint covers a texture. The final, untextured material is reserved for transparent paint.
+  const texture_of = (triangle: number) => is_painted(triangle)
+    ? (catalog_colours[paint![triangle]].transparent ? source.textures.length : -1)
+    : texture_indices[triangle] ?? -1;
   // Triangles with the same texture stand together, so that each texture needs one drawing group.
-  const sorted = uvs.length > 0 ? [...triangles].sort((first, second) => texture_of(first) - texture_of(second)) : triangles;
+  const needs_sort = uvs.length > 0 || (paint && triangles.some(t => texture_of(t) >= 0));
+  const sorted = needs_sort ? [...triangles].sort((first, second) => texture_of(first) - texture_of(second)) : triangles;
   const copy = <Type extends Float32Array | Uint8Array>(source: Type, target: Type, stride: number): Type => {
     sorted.forEach((triangle, at) => target.set(source.subarray(triangle * stride, (triangle + 1) * stride), at * stride));
     return target;

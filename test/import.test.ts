@@ -87,13 +87,17 @@ test("binary STL keeps Magics facet colors", async () => {
   expect([...scene.colours]).toEqual([0,255,0, 0,255,0, 0,255,0]);
 });
 
-test("saturated RGB primaries keep their hue, and every catalog color maps to itself", () => {
+test("saturated primaries keep their hue, opaque colors map to themselves and RGB alone never implies glass", () => {
   const matcher = new ColourMatcher(colours.map((_, index) => index));
   expect(colours[matcher.match(255, 0, 0)].name).toBe("Red");
   expect(colours[matcher.match(0, 255, 0)].name).toBe("Bright Green");
   expect(colours[matcher.match(0, 0, 255)].name).toBe("Blue");
   expect(colours[matcher.match(0, 255, 255)].name).toBe("Medium Azure");
-  colours.forEach(({ rgb }, index) => expect(matcher.match(...rgb)).toBe(index));
+  colours.forEach(({ rgb, transparent }, index) => {
+    const matched = matcher.match(...rgb);
+    if (transparent) expect(colours[matched].transparent).toBe(false);
+    else expect(matched).toBe(index);
+  });
 });
 
 test("the Cybertruck example has its glass, steel and trim as separate components", () => {

@@ -4,6 +4,7 @@ import {
 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { colours, parts } from "../core/catalog";
+import { equipment, hardware_bounds } from "../core/wheel_parts";
 import { group_transforms, transform_point } from "../core/kinematics";
 import type { Transform } from "../core/kinematics";
 import { view_directions } from "../core/sequence";
@@ -79,6 +80,7 @@ export class BrickScene {
   /** Slots of the pieces for `show_first`: batch and place for each position in the order. */
   private order: { ids: number[]; keys: string[]; slots: Int32Array; per_batch: Map<string, number[]> } | undefined;
   private lifted: number[] = [];
+  lid_lift = 0;
 
   constructor() {
     add_lights(this.scene);
@@ -88,6 +90,7 @@ export class BrickScene {
     this.dispose();
     this.model = model;
     this.pose = [];
+    this.lid_lift = 0;
     this.order = undefined;
     this.colour_preview.clear();
     const groups = new Map<string, Piece[]>();
@@ -100,7 +103,8 @@ export class BrickScene {
     const stud_segments = model.pieces.length > plain_studs_from ? 6 : model.pieces.length > simple_studs_from ? 8 : 16;
     for (const [key, members] of groups) {
       const { surface, edges } = make_part_geometry(members[0], stud_segments, model.pieces.length <= plain_studs_from);
-      const mesh = new InstancedMesh(surface, new MeshLambertMaterial({ side: DoubleSide }), members.length);
+      const glass = colours[members[0].colour].transparent;
+      const mesh = new InstancedMesh(surface, new MeshLambertMaterial({ side: DoubleSide, transparent: glass, opacity: glass ? 0.5 : 1, depthWrite: !glass }), members.length);
       mesh.instanceMatrix.setUsage(DynamicDrawUsage);
       mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(3 * members.length), 3);
       mesh.frustumCulled = false;
@@ -228,7 +232,13 @@ export class BrickScene {
     const piece = this.model!.pieces[id];
     ids[slot] = id;
     const rows = place_piece(piece, this.pose[piece.group]);
-    rows[11] += lift;
+    const kind = parts[piece.part].kind;
+    if (lift && (kind === "wheel" || kind === "tyre")) {
+      // Push the assembled rim and tire in along the shaft, through the reserved wheel well.
+      rows[piece.facing % 2 ? 7 : 3] += piece.facing < 2 ? lift : -lift;
+    } else {
+      rows[11] += lift + (piece.section === "lid" ? this.lid_lift : 0);
+    }
     mesh.setMatrixAt(slot, slot_matrix.set(...(rows as FirstRows), 0, 0, 0, 1));
     const [red, green, blue] = colours[(this.painted.has(id) ? undefined : this.colour_preview.get(piece.colour)) ?? piece.colour].rgb;
     slot_colour.setRGB(red / 255, green / 255, blue / 255, SRGBColorSpace);
@@ -273,12 +283,23 @@ function place_piece({ x, y, z }: Piece, moved?: Transform): Transform {
 type Corners = { low: Vector3; high: Vector3 };
 
 /** Outer corners of each piece, with its studs. */
-function* piece_corners(model: BrickModel, ids: Iterable<number>): Generator<Corners> {
+function* piece_corners(model: BrickModel, ids: Iterable<number>, lid_lift = 0): Generator<Corners> {
   const box = { low: new Vector3(), high: new Vector3() };
   for (const id of ids) {
     const { x, y, z, size_x, size_y, size_z } = model.pieces[id];
+    if (equipment(model.pieces[id].part)) {
+      const { low, high } = hardware_bounds(model.pieces[id]);
+      box.low.fromArray(low);
+      box.high.fromArray(high);
+      yield box;
+      continue;
+    }
     box.low.set(x * stud_pitch_mm, y * stud_pitch_mm, z * plate_height_mm);
     box.high.set((x + size_x) * stud_pitch_mm, (y + size_y) * stud_pitch_mm, (z + size_z) * plate_height_mm + 1.7);
+    if (model.pieces[id].section === "lid") {
+      box.low.z += lid_lift;
+      box.high.z += lid_lift;
+    }
     yield box;
   }
 }
@@ -339,9 +360,9 @@ export interface ModelBounds extends Sphere {
   height: number;
 }
 
-export function model_bounds(model: BrickModel): ModelBounds {
-  const sphere = bounds_of(piece_corners(model, model.pieces.keys()));
-  return Object.assign(sphere, { width: Math.hypot(model.nx, model.ny) * stud_pitch_mm, height: model.nz * plate_height_mm });
+export function model_bounds(model: BrickModel, lift = 0): ModelBounds {
+  const sphere = bounds_of(piece_corners(model, model.pieces.keys(), lift));
+  return Object.assign(sphere, { width: Math.hypot(model.nx, model.ny) * stud_pitch_mm, height: model.nz * plate_height_mm + lift });
 }
 
 /** A camera that goes round the model. The model fits in the picture from every side. */
@@ -448,6 +469,10 @@ export class Viewer {
     this.show(this.shown.ids, this.shown.highlighted);
   }
 
+  lift_lid(mm: number): void {
+    this.bricks.lid_lift = mm;
+  }
+
   /** Direction from the model to the camera. */
   direction(): Vector3 {
     return this.camera.position.clone().sub(this.controls.target);
@@ -455,7 +480,7 @@ export class Viewer {
 
   aim(ids: number[], direction: Vector3, padding = 1.12): void {
     const { model } = this;
-    if (model && ids.length > 0) this.aim_at(() => piece_corners(model, ids), direction, padding);
+    if (model && ids.length > 0) this.aim_at(() => piece_corners(model, ids, this.bricks.lid_lift), direction, padding);
   }
 
   aim_source(direction: Vector3): void {

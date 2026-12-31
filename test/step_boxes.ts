@@ -8,7 +8,7 @@ interface Box {
 }
 
 /** A STEP file with cubes of 10 mm in a row. Each cube is its own part in an assembly. */
-export function step_boxes(boxes: Box[]): string {
+export function step_boxes(boxes: Box[], single_product = false): string {
   const lines: string[] = [];
   const add = (text: string) => `#${lines.push(text)}`;
   const context = add("APPLICATION_CONTEXT('automotive design')");
@@ -41,7 +41,7 @@ export function step_boxes(boxes: Box[]): string {
     styled.push(add(`STYLED_ITEM('color',(${style}),${item})`));
   };
   const origin = placement([0, 0, 0]);
-  const parts = boxes.map(({ name, colour, faces = {} }) => {
+  const solids = boxes.map(({ name, colour, faces = {} }) => {
     const corner = (bits: number) => [0, 1, 2].map((at) => (bits & (1 << at) ? 10 : 0));
     const vertices = Array.from({ length: 8 }, (_, bits) => add(`VERTEX_POINT('',${point(corner(bits))})`));
     const edges = new Map<string, string>();
@@ -66,17 +66,21 @@ export function step_boxes(boxes: Box[]): string {
     const solid = add(`MANIFOLD_SOLID_BREP('${name}',${add(`CLOSED_SHELL('',(${face_items.join(",")}))`)})`);
     if (colour) paint(solid, colour);
     for (const [face, face_colour] of Object.entries(faces)) paint(face_items[Number(face)], face_colour);
-    return make_product(name, [solid, origin], "ADVANCED_BREP_SHAPE_REPRESENTATION");
+    return solid;
   });
-  const places = parts.map((_, index) => placement([20 * index, 0, 0]));
-  const assembly = make_product("Assembly", [origin, ...places], "SHAPE_REPRESENTATION");
-  parts.forEach((part, index) => {
-    const use = add(`NEXT_ASSEMBLY_USAGE_OCCURRENCE('${index}','${index}','',${assembly.definition},${part.definition},$)`);
-    const shape = add(`PRODUCT_DEFINITION_SHAPE('','',${use})`);
-    const move = add(`ITEM_DEFINED_TRANSFORMATION('','',${origin},${places[index]})`);
-    const relation = add(`(REPRESENTATION_RELATIONSHIP('','',${part.representation},${assembly.representation})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(${move})SHAPE_REPRESENTATION_RELATIONSHIP())`);
-    add(`CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(${relation},${shape})`);
-  });
+  if (single_product) make_product("Part", [...solids, origin], "ADVANCED_BREP_SHAPE_REPRESENTATION");
+  else {
+    const parts = solids.map((solid,i) => make_product(boxes[i].name, [solid, origin], "ADVANCED_BREP_SHAPE_REPRESENTATION"));
+    const places = parts.map((_, index) => placement([20 * index, 0, 0]));
+    const assembly = make_product("Assembly", [origin, ...places], "SHAPE_REPRESENTATION");
+    parts.forEach((part, index) => {
+      const use = add(`NEXT_ASSEMBLY_USAGE_OCCURRENCE('${index}','${index}','',${assembly.definition},${part.definition},$)`);
+      const shape = add(`PRODUCT_DEFINITION_SHAPE('','',${use})`);
+      const move = add(`ITEM_DEFINED_TRANSFORMATION('','',${origin},${places[index]})`);
+      const relation = add(`(REPRESENTATION_RELATIONSHIP('','',${part.representation},${assembly.representation})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(${move})SHAPE_REPRESENTATION_RELATIONSHIP())`);
+      add(`CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(${relation},${shape})`);
+    });
+  }
   add(`MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(${styled.join(",")}),${space})`);
   const data = lines.map((text, index) => `#${index + 1}=${text};`).join("\n");
   return `ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n${data}\nENDSEC;\nEND-ISO-10303-21;\n`;

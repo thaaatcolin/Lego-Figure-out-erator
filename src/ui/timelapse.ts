@@ -1,5 +1,7 @@
 import { OrthographicCamera, Vector3, WebGLRenderer } from "three";
+import { parts } from "../core/catalog";
 import { group_transforms } from "../core/kinematics";
+import { plate_height_mm } from "../core/types";
 import type { BrickModel } from "../core/types";
 import { motion_values, seconds_per_joint } from "./motion_panel";
 import { BrickScene, model_bounds, orbit_model, overview_direction } from "./viewer";
@@ -14,12 +16,31 @@ export interface FilmSettings {
 const fall_seconds = 0.45;
 const hold_seconds = 2;
 
+/** The book builds these small subassemblies off the chassis. In a film of the
+ * entire vehicle they enter as one unit, already on the bearing or rim. */
+function wheel_units(model: BrickModel, order: number[]) {
+  const first = new Map<number, number>();
+  const end = new Map<number, number>();
+  for (let i = 1; i < order.length; i++) {
+    const piece = model.pieces[order[i]];
+    if (piece.wheel_set === undefined || piece.mounted_on !== order[i-1]) continue;
+    const kind = parts[piece.part].kind;
+    if (kind !== "tyre" && kind !== "wheel_axle" && kind !== "wheel_bush") continue;
+    const start = first.get(i-1) ?? i-1;
+    first.set(i, start);
+    for (let j = start; j < i; j++) end.set(j+1, i+1);
+  }
+  return { first, end };
+}
+
 /** A film of the build. Every moment has one picture, so the player and the video file show the same. */
 export class Timelapse implements Film {
   private readonly bricks = new BrickScene();
   readonly camera = new OrthographicCamera();
   private readonly bounds: ModelBounds;
   private readonly drop_height: number;
+  private readonly lid_height: number;
+  private readonly units: ReturnType<typeof wheel_units>;
   private aspect = 16 / 9;
   private time = 0;
   private is_posed = false;
@@ -27,7 +48,9 @@ export class Timelapse implements Film {
   constructor(private readonly model: BrickModel, private readonly order: number[], public settings: FilmSettings) {
     this.bricks.load(model);
     this.bricks.load_order(order);
-    this.bounds = model_bounds(model);
+    this.units = wheel_units(model, order);
+    this.lid_height = model.pieces.some(p => p.section === "lid") ? Math.max(35, model.nz * plate_height_mm * 0.6) : 0;
+    this.bounds = model_bounds(model, this.lid_height);
     this.drop_height = Math.max(40, this.bounds.radius * 0.5);
   }
 
@@ -36,7 +59,7 @@ export class Timelapse implements Film {
   }
 
   get duration(): number {
-    return this.settings.seconds + hold_seconds + (this.model.joints.length > 0 ? this.model.joints.length * seconds_per_joint : 0);
+    return this.settings.seconds + hold_seconds + (this.model.joints.length + Number(this.lid_height > 0)) * seconds_per_joint;
   }
 
   set_aspect(aspect: number): void {
@@ -50,15 +73,22 @@ export class Timelapse implements Film {
     const { seconds, turns_camera } = this.settings;
     const count = this.order.length;
     const starts_until = Math.max(0.1, seconds - fall_seconds);
-    const start_of = (position: number) => (starts_until * position) / count;
-    const visible = Math.min(count, Math.ceil((time / starts_until) * count));
-    const landed = Math.min(count, Math.max(0, Math.ceil(((time - fall_seconds) / starts_until) * count)));
+    const start_of = (position: number) => (starts_until * (this.units.first.get(position) ?? position)) / count;
+    const count_at = (t: number) => {
+      const n = Math.min(count, Math.max(0, Math.ceil((t / starts_until) * count)));
+      return this.units.end.get(n) ?? n;
+    };
+    const visible = count_at(time);
+    const landed = count_at(time - fall_seconds);
     const motion_time = time - seconds - hold_seconds / 2;
     const is_moving = this.model.joints.length > 0 && motion_time > 0 && motion_time < this.model.joints.length * seconds_per_joint;
-    if (is_moving || this.is_posed) {
+    const lid_time = motion_time / seconds_per_joint - this.model.joints.length;
+    const lifting = this.lid_height > 0 && lid_time > 0 && lid_time < 1;
+    if (is_moving || lifting || this.is_posed) {
+      this.bricks.lid_lift = lifting ? this.lid_height * Math.sin(Math.PI * lid_time) ** 2 : 0;
       this.bricks.set_pose(is_moving ? group_transforms(this.model.joints, motion_values(this.model.joints, motion_time)) : []);
       this.bricks.load_order(this.order);
-      this.is_posed = is_moving;
+      this.is_posed = is_moving || lifting;
     }
     this.bricks.show_first(visible, Math.min(landed, visible), (position) => {
       const share = Math.min(1, Math.max(0, (time - start_of(position)) / fall_seconds));

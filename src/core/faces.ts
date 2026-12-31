@@ -1,4 +1,5 @@
 import { corner_numbers } from "./components";
+import { same_shape, shape_signatures } from "./features";
 import { colours } from "./catalog";
 import { rgb_to_oklab } from "./colour_match";
 import { sample_colour } from "./voxelize";
@@ -63,11 +64,18 @@ export class FaceFinder {
       return Math.hypot(lab[0] - target[0], lab[1] - target[1], lab[2] - target[2]) <= tolerance;
     };
     const in_plane = mode === "plane" ? this.plane_test(triangle) : undefined;
+    const key = (t: number) => (body_ids?.[t] ?? 0) * 0x100000000 + ids[t];
+    const signatures = mode === "shape" ? shape_signatures(this.scene.positions, key) : undefined;
+    const matching = new Set<number>();
+    if (signatures) {
+      const source = signatures.get(key(triangle))!;
+      for (const [id, shape] of signatures) if (same_shape(source, shape)) matching.add(id);
+    }
     const face: number[] = [];
     for (let other = 0; other < ids.length; other++) {
       const other_body = body_ids?.[other] ?? 0;
       if (removed?.has(this.scene.part_ids?.[other] ?? 0) || (same_body && other_body !== body)) continue;
-      const selected = in_plane ? in_plane(other) : target ? matches_colour(other) : other_body === body && ids[other] === ids[triangle];
+      const selected = signatures ? matching.has(key(other)) : in_plane ? in_plane(other) : target ? matches_colour(other) : other_body === body && ids[other] === ids[triangle];
       if (selected) face.push(other);
     }
     return face;
@@ -77,7 +85,7 @@ export class FaceFinder {
     if (triangles.size === 0) return 0;
     const ids = this.scene.face_ids ?? this.ids_at(sharp_angle);
     const unique = new Set<number>();
-    for (const triangle of triangles) unique.add(ids[triangle]);
+    for (const triangle of triangles) unique.add((this.scene.body_ids?.[triangle] ?? 0) * 0x100000000 + ids[triangle]);
     return unique.size;
   }
 
@@ -112,7 +120,7 @@ export class FaceFinder {
 }
 
 export interface FaceMatch {
-  mode?: "single" | "smooth" | "plane" | "colour";
+  mode?: "single" | "smooth" | "plane" | "colour" | "shape";
   same_body?: boolean;
   /** Euclidean distance in OKLab. Zero selects exact matches. */
   tolerance?: number;

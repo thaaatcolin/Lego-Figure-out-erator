@@ -1,12 +1,16 @@
+import { strToU8, zipSync } from "fflate";
 import { colours, parts } from "../core/catalog";
 import { find_components, list_components, surface_area, without_components } from "../core/components";
+import { lid_body } from "../core/lids";
 import { bricklink_xml, full_csv, ldraw_file, pick_a_brick_csv, rebrickable_csv } from "../core/exports";
 import { default_parameters } from "../core/generate";
+import { parse_inventory, purchase_list } from "../core/inventory";
 import { sample_duck, sample_heart, sample_house } from "../core/samples";
 import { active_joints } from "../core/rigs";
-import type { JointChoice } from "../core/rigs";
+import { decode_project, encode_project } from "../input/project";
+import type { BrickEdits, OpenedFile, Project } from "../input/project";
 import { envelope_mm, stud_pitch_mm } from "../core/types";
-import type { DesignParameters, GenerationResult, RasterImage, SceneGeometry, Source } from "../core/types";
+import type { DesignParameters, GenerationResult, SceneGeometry, Source } from "../core/types";
 import { scene_bounds } from "../core/voxelize";
 import type { EngineReply, EngineRequest } from "../engine.worker";
 import { extension_of, image_extensions, load_image, load_model, orient_joints, orient_scene } from "../input/load_model";
@@ -16,6 +20,9 @@ import { attach_text, make_book, make_build_order, make_pages, shown_pieces } fr
 import type { BookPage, BuildOrder } from "./book";
 import { BricksPanel } from "./bricks_panel";
 import { ComponentsPanel } from "./components_panel";
+import { setup_library } from "./library";
+import { Comparison } from "./comparison";
+import type { ComparisonBuild } from "./comparison";
 import { JointsPanel } from "./joints_panel";
 import { MotionPanel } from "./motion_panel";
 import { PaintPanel } from "./paint_panel";
@@ -35,16 +42,15 @@ function element<Type extends HTMLElement>(id: string): Type {
   return document.getElementById(id) as Type;
 }
 
-type OpenedFile = { name: string } & ({ type: "scene"; scene: SceneGeometry; up: UpAxis; turns: number; joints: JointChoice[]; removed: Set<number>; suggested?: readonly string[] } | { type: "image"; image: RasterImage });
-const view_names = ["source", "model", "steps", "film", "parts"] as const;
+const view_names = ["source", "model", "compare", "steps", "film", "parts"] as const;
 type ViewName = (typeof view_names)[number];
 
 const millimetres_per_unit: Record<string, number> = { mm: 1, in: 25.4, studs: stud_pitch_mm };
 const number_fields = ["target_pieces", "max_cost", "colour_count", "shell_studs", "image_depth_studs", "pieces_per_step"] as const;
-const check_fields = ["use_slopes", "use_tiles", "use_side_studs", "reinforce", "remove_background", "dither", "lock_width", "lock_depth", "lock_height", "keep_proportions"] as const;
+const check_fields = ["use_slopes", "use_special", "use_wheels", "removable_lids", "use_inventory", "use_tiles", "use_side_studs", "reinforce", "remove_background", "dither", "lock_width", "lock_depth", "lock_height", "keep_proportions"] as const;
 const choice_fields = ["sizing", "piece_style", "colour_mode", "stability", "image_mode"] as const;
 /** Settings that belong to one design, so the browser does not keep them. */
-const design_settings: (keyof DesignParameters)[] = ["colour_swaps", "joints", "lock_width", "lock_depth", "lock_height"];
+const design_settings: (keyof DesignParameters)[] = ["colour_swaps", "inventory", "joints", "preferred_tyre", "lock_width", "lock_depth", "lock_height"];
 const locks = [
   { lock: "lock_width", size: "max_width_mm", input: "max_width", name: "width" },
   { lock: "lock_depth", size: "max_depth_mm", input: "max_depth", name: "depth" },
@@ -63,6 +69,14 @@ const size_fields = { max_width: "max_width_mm", max_depth: "max_depth_mm", max_
 let parameters: DesignParameters = { ...default_parameters, ...read_settings() };
 let opened: OpenedFile | undefined;
 let result: GenerationResult | undefined;
+let pending_edits: BrickEdits | undefined;
+let reopen_view: ViewName | undefined;
+let load_id = 0;
+let reading_step: AbortController | undefined;
+let started = 0, build_seconds = 0;
+type Pin = ComparisonBuild & { data: Uint8Array };
+let pinned: Pin | undefined;
+const comparison = new Comparison();
 let pages: BookPage[] = [];
 let build_order: BuildOrder = { pieces: [], counts: [] };
 let page_index = 0;
@@ -126,6 +140,7 @@ function write_controls(): void {
   }
   element<HTMLSelectElement>("base_plate").value = parameters.base_plate;
   element<HTMLSelectElement>("base_colour").value = String(parameters.base_colour);
+  element<HTMLSelectElement>("preferred_tyre").value = parameters.preferred_tyre;
   write_sizes();
   if (opened?.type === "scene") element<HTMLSelectElement>("up_axis").value = opened.up;
   update_visibility();
@@ -159,6 +174,7 @@ function read_controls(): void {
   parameters.hollow = document.querySelector<HTMLInputElement>('input[name="hollow"]:checked')?.value !== "false";
   parameters.base_plate = element<HTMLSelectElement>("base_plate").value as DesignParameters["base_plate"];
   parameters.base_colour = Number(element<HTMLSelectElement>("base_colour").value);
+  parameters.preferred_tyre = element<HTMLSelectElement>("preferred_tyre").value;
   const unit = millimetres_per_unit[element<HTMLSelectElement>("unit").value];
   for (const [id, name] of Object.entries(size_fields)) {
     const field = element<HTMLInputElement>(id);
@@ -177,7 +193,7 @@ function update_visibility(): void {
   document.querySelectorAll<HTMLElement>("[data-hide]").forEach((node) => (node.hidden = holds(node.dataset.hide!)));
   element("proportions_field").hidden = !locks.some(({ lock }) => parameters[lock]);
   element("joints_section").hidden = opened?.type !== "scene" || (opened.scene.body_names?.length ?? 0) < 2;
-  element("components_section").hidden = opened?.type !== "scene" || (opened.scene.part_names?.length ?? 0) < 2;
+  element("components_section").hidden = opened?.type !== "scene";
   element("paint_section").hidden = opened?.type !== "scene" || current_view !== "source";
   element("bricks_section").hidden = !result || current_view !== "model";
   element("palette_hint").hidden = result !== undefined;
@@ -207,12 +223,14 @@ function mark_changed(): void {
 
 function draw_generate_bar(): void {
   const button = element<HTMLButtonElement>("generate");
-  button.textContent = is_running ? "Stop" : result ? "Generate again" : "Generate the model";
+  button.textContent = reading_step ? "Cancel import" : is_running ? "Stop" : result ? "Generate again" : "Generate the model";
   button.classList.toggle("primary", is_running || !is_current);
-  button.disabled = !opened;
+  button.disabled = !opened && !reading_step;
+  comparison.controls(is_current, is_running || !!reading_step, parameters);
   const notes: string[] = [];
   const painted = bricks_panel.painted.size;
-  if (!is_running && painted > 0) notes.push(`A new build does not keep the colors of the ${painted === 1 ? "brick" : `${painted.toLocaleString("en-US")} bricks`} that you painted.`);
+  if (!is_running && painted > 0) notes.push("Rebuilding keeps your brick colors where the same pieces stay in place.");
+  element<HTMLButtonElement>("save_project").disabled = !opened || is_running || !!reading_step;
   if (!is_running && result && !is_current) notes.push("The settings changed. Generate again to update the build.");
   if (!is_running && !is_current) {
     const pieces = estimate_pieces();
@@ -256,10 +274,24 @@ function measure_source(file: OpenedScene): { size: number[]; area: number } {
 }
 
 function make_source(file: OpenedFile): Source {
-  return file.type === "image" ? { type: "image", image: file.image } : { type: "scene", scene: { ...used_scene(file), face_ids: undefined } };
+  if (file.type === "scene" && parameters.removable_lids && file.removed.size && !file.joints.some(j => j.is_on) && parameters.piece_style !== "bricks") {
+    const whole = orient_scene(file.scene, file.up, file.turns);
+    const lid = lid_body(whole);
+    if (lid !== undefined && (file.removed.size === 1 && file.removed.has(lid) ||
+        file.removed.size === whole.body_names!.length - 1 && !file.removed.has(lid))) {
+      return { type: "scene", scene: whole, section: file.removed.has(lid) ? "tub" : "lid" };
+    }
+  }
+  // Keep CAD face information for thin trim sampling in the build worker.
+  return file.type === "image" ? { type: "image", image: file.image } : { type: "scene", scene: used_scene(file) };
 }
 
 function stop_engine(): void {
+  if (reading_step) {
+    ++load_id;
+    reading_step.abort();
+    reading_step = undefined;
+  }
   worker?.terminate();
   is_running = false;
   hide_progress();
@@ -267,10 +299,12 @@ function stop_engine(): void {
 }
 
 function start_engine(): void {
-  if (!opened) return;
+  if (!opened || reading_step) return;
   // A running job works with old settings, so stop it.
   worker?.terminate();
-  is_running = is_current = true;
+  started = performance.now();
+  is_running = true;
+  is_current = false;
   draw_generate_bar();
   worker = new Worker(new URL("../engine.worker.ts", import.meta.url), { type: "module" });
   show_error("");
@@ -297,15 +331,20 @@ function fail(message: string): void {
   show_error(message);
 }
 
-function finish(next: GenerationResult): void {
+function finish(next: GenerationResult, seconds = (performance.now() - started) / 1000): void {
   is_running = false;
+  is_current = true;
+  build_seconds = seconds;
   hide_progress();
+  bricks_panel.load(next, pending_edits ?? bricks_panel.snapshot());
+  pending_edits = undefined;
   result = next;
   pages = make_pages(next);
+  list_connection_pieces(next);
   build_order = make_build_order(pages);
   page_index = Math.min(page_index, pages.length - 1);
-  bricks_panel.load(next);
   viewer.load(next.model);
+  element<HTMLInputElement>("lid_lift").value = "0";
   motion_panel.load(next.model);
   timelapse_panel.load(next.model, build_order.pieces);
   for (const name of view_names) element<HTMLButtonElement>(`tab_${name}`).disabled = false;
@@ -319,7 +358,8 @@ function finish(next: GenerationResult): void {
   draw_generate_bar();
   const from_scene = current_view === "source" && opened?.type === "scene";
   const direction = should_aim && !from_scene ? overview_direction(next.model) : viewer.direction();
-  show_view(current_view === "source" ? "model" : current_view);
+  show_view(reopen_view ?? (current_view === "source" ? "model" : current_view));
+  reopen_view = undefined;
   if (current_view === "model") viewer.aim(all_ids(), direction);
   should_aim = false;
   document.body.dataset.ready = String(next.model.pieces.length);
@@ -355,9 +395,12 @@ function show_view(view: ViewName): void {
   // On a narrow screen the row of tabs scrolls.
   const tab = element(`tab_${view}`);
   if (tab.parentElement) tab.parentElement.scrollLeft = tab.offsetLeft - tab.parentElement.offsetLeft - 40;
-  element("stage").hidden = view === "parts";
+  element("stage").hidden = view === "parts" || view === "compare";
+  element("comparison").hidden = view !== "compare";
   element("parts_view").hidden = view !== "parts";
   element("motion").hidden = view !== "model" || !motion_panel.has_joints;
+  element("lid_controls").hidden = view !== "model" || !result?.model.pieces.some(p => p.section === "lid");
+  viewer.lift_lid(0);
   if (view !== "model") motion_panel.reset();
   if (view !== "film") timelapse_panel.close();
   element("film_controls").hidden = element("film_count").hidden = view !== "film";
@@ -366,8 +409,9 @@ function show_view(view: ViewName): void {
   element("canvas").hidden = is_picture;
   update_visibility();
   element("source_hint").hidden = !(view === "source" && opened?.type === "scene") && !(view === "model" && result);
-  element("source_hint").textContent = `Click a ${view === "model" ? "brick" : paint_panel.mode === "faces" ? "face" : "component"} to select it. Then choose its color.`;
+  element("source_hint").textContent = `Click a ${view === "model" ? "brick" : paint_panel.mode === "faces" ? "face" : paint_panel.mode === "materials" ? "material" : "body"} to select it. Then choose its color.`;
   element("export_row").hidden = view === "source" || !result;
+  element("connection_tools").hidden = view === "source" || !result || !element("connection_piece").childElementCount;
   show_footer(view);
   if (view === "source" && opened?.type === "scene") {
     viewer.show_source();
@@ -376,12 +420,14 @@ function show_view(view: ViewName): void {
   element("step_overlay").hidden = element("step_controls").hidden = view !== "steps";
   if (!result) return;
   if (view === "model") {
+    update_lid();
     viewer.show(all_ids(), bricks_panel.selected);
     if (changed) viewer.aim(all_ids(), direction ?? overview_direction(result.model));
   }
   if (view === "steps") show_page(page_index, true);
   if (view === "film") timelapse_panel.open();
   if (view === "parts") show_parts(result);
+  if (view === "compare") show_comparison();
 }
 
 function show_footer(view: ViewName): void {
@@ -392,7 +438,7 @@ function show_footer(view: ViewName): void {
 function load_source(file: OpenedFile): void {
   if (file.type === "scene") {
     viewer.source.load(orient_scene(file.scene, file.up, file.turns));
-    viewer.source.mark(components_panel.selected, file.removed, paint_panel.faces);
+    viewer.source.mark(paint_panel.marked_bodies, file.removed, paint_panel.faces);
     return;
   }
   const picture = element<HTMLCanvasElement>("source_picture");
@@ -405,6 +451,7 @@ function shows_whole_build(): boolean {
 }
 
 function show_page(index: number, is_aimed = false): void {
+  element("restore_step").hidden = true;
   page_index = Math.min(pages.length - 1, Math.max(0, index));
   const page = pages[page_index];
   const is_whole = shows_whole_build();
@@ -432,9 +479,50 @@ function show_page(index: number, is_aimed = false): void {
   const hints: string[] = [];
   if (is_whole) hints.push(`${build_order.counts[page_index].toLocaleString("en-US")} of ${build_order.pieces.length.toLocaleString("en-US")} pieces are in place.`);
   if (page.attached.length > 0) hints.push(`Attach sub-assembly ${attach_text(page)}.`);
+  if (page.instruction) hints.push(page.instruction);
   if (page.assembly_name) hints.push(`Build sub-assembly ${page.assembly_name} apart from the model.`);
   if (page.is_turned && !is_whole) hints.push("Turn the model.");
   element("step_hint").textContent = hints.join(" ");
+}
+
+/** The first appearance is the actual installation step. A later step
+ * can include the same piece again when a subassembly is attached. */
+function list_connection_pieces({ model, stability, repaired_pieces }: GenerationResult): void {
+  const list = element<HTMLSelectElement>("connection_piece");
+  list.replaceChildren();
+  if (!stability.weak_joints.length && !repaired_pieces?.length) return;
+  const first = new Map<number, number>();
+  pages.forEach((page, n) => {
+    for (const id of page.added) if (!first.has(id)) first.set(id, n);
+  });
+  const entry = (id: number, reason: string) => {
+    const step = first.get(id);
+    if (step === undefined) return;
+    const { part } = model.pieces[id];
+    const label = `${reason} · Step ${pages[step].label} · ${parts[part].name} (#${parts[part].bricklink})`;
+    list.add(new Option(label, `${id}/${step}`));
+  };
+  stability.weak_joints.forEach(([a, b], i) => {
+    entry(a, `High load ${i + 1} · Support`);
+    entry(b, `High load ${i + 1} · Overhang`);
+  });
+  for (const id of repaired_pieces ?? []) entry(id, "Repair");
+}
+
+function inspect_connection(): void {
+  const option = element<HTMLSelectElement>("connection_piece").selectedOptions[0];
+  if (!option || !result) return;
+  const [id, step] = option.value.split("/").map(Number);
+  const { size_x, size_y, colour, part } = result.model.pieces[id];
+  page_index = step;
+  show_view("steps");
+  const page = pages[step];
+  const visible = shows_whole_build() ? build_order.pieces.slice(0, build_order.counts[step]) : shown_pieces(page);
+  viewer.show(visible, new Set([id]));
+  viewer.aim([id], step_direction(page.view), Math.max(2, 10 / Math.max(size_x, size_y)));
+  element("step_hint").textContent = `${colours[colour].name} · ${parts[part].name} · #${parts[part].bricklink}`;
+  element("restore_step").hidden = false;
+  element("stage").scrollIntoView({ block: "nearest" });
 }
 
 function part_image(part: number, colour: number): HTMLImageElement {
@@ -445,8 +533,16 @@ function part_image(part: number, colour: number): HTMLImageElement {
 }
 
 function show_parts({ bom }: GenerationResult): void {
+  const has_stock = parameters.inventory.length > 0;
+  const { rows, owned, needed, cost } = purchase_list(bom, parameters.inventory);
+  element("shopping").hidden = !has_stock;
+  element("purchase_summary").textContent = owned.toLocaleString() + " from your collection · " + needed.toLocaleString() + " to buy · $" + cost.toFixed(2) + " estimated";
+  element<HTMLButtonElement>("buy_xml").disabled = !needed;
+  document.querySelectorAll<HTMLElement>(".stock_column").forEach(cell => cell.hidden = !has_stock);
+  element("price_heading").textContent = has_stock ? "Est. to buy" : "Est. cost";
+  const only_missing = has_stock && element<HTMLInputElement>("only_missing").checked;
   element("parts_body").replaceChildren(
-    ...bom.map(({ part, colour, quantity, unit_cost }) => {
+    ...rows.filter(row => !only_missing || row.buy).map(({ part, colour, quantity, unit_cost, use, buy }) => {
       const row = document.createElement("tr");
       const cell = (...content: (Node | string)[]) => {
         const node = document.createElement("td");
@@ -457,10 +553,19 @@ function show_parts({ bom }: GenerationResult): void {
       const swatch = document.createElement("i");
       swatch.style.background = `rgb(${colours[colour].rgb.join(",")})`;
       cell(part_image(part, colour), parts[part].bricklink);
-      cell(parts[part].name);
+      const link = document.createElement("a");
+      link.href = "https://www.bricklink.com/v2/catalog/catalogitem.page?P=" + encodeURIComponent(parts[part].bricklink);
+      link.textContent = parts[part].name;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      cell(link);
       cell(swatch, colours[colour].name);
       cell(String(quantity)).className = "number";
-      cell(`$${(quantity * unit_cost).toFixed(2)}`).className = "number";
+      if (has_stock) {
+        cell(String(use)).className = "number";
+        cell(String(buy)).className = buy ? "number shortage" : "number";
+      }
+      cell("$" + (buy * unit_cost).toFixed(2)).className = "number";
       return row;
     }),
   );
@@ -482,9 +587,13 @@ function show_stats({ model, bom, cost, stability, notes }: GenerationResult): v
     ["Stability", `${stability.score} / 100`],
     ["Steps", String(pages.length)],
   ];
+  if (parameters.inventory.length) {
+    const { needed, cost } = purchase_list(bom, parameters.inventory);
+    stats.push(["To buy", needed.toLocaleString() + " · $" + cost.toFixed(2)]);
+  }
   write_stats(stats);
   const weak = stability.weak_joints.length;
-  const lines = weak > 0 ? [...notes, `${weak} ${weak === 1 ? "connection between pieces carries" : "connections between pieces carry"} a high load. Choose the strongest stability or a solid core.`] : notes;
+  const lines = weak > 0 ? [...notes, `${weak} ${weak === 1 ? "connection carries" : "connections carry"} a high load in the estimate. Inspect both pieces or try another layout.`] : notes;
   write_notes(lines);
 }
 
@@ -493,9 +602,16 @@ function show_source_stats(): void {
   if (!opened) return write_stats([]);
   if (opened.type === "image") return write_stats([["Picture", `${opened.image.width} × ${opened.image.height} pixels`]]);
   const { size } = measure_source(opened);
-  const total = opened.scene.part_names?.length ?? 1;
+  const { scene, removed } = opened;
+  const total = scene.part_names?.length ?? 1;
+  const kinds = scene.body_solids?.filter((_,id) => !removed.has(id));
+  const known = kinds?.filter(v => v !== undefined).length ?? 0;
+  const solid = kinds?.filter(Boolean).length ?? 0;
+  const status = [solid && `${solid} solid${solid === 1 ? "" : "s"}`,
+    known > solid && `${known-solid} open shell${known-solid === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
   write_stats([
     ["Bodies", opened.removed.size > 0 ? `${total - opened.removed.size} of ${total}` : String(total)],
+    ...(known ? [["CAD geometry", status] as [string,string]] : []),
     ["Size in the file W × D × H", size.map((value) => value.toLocaleString("en-US", { maximumSignificantDigits: 4 })).join(" × ")],
     ["Triangles", (opened.scene.positions.length / 9).toLocaleString("en-US")],
   ]);
@@ -527,21 +643,39 @@ function write_notes(lines: string[]): void {
 
 // ---------- Files ----------
 
-function open_source(next: OpenedFile): void {
+function open_source(next: OpenedFile, project?: Project): void {
+  ++load_id;
+  pinned = undefined;
+  comparison.reset();
+  pending_edits = project?.edits;
+  reopen_view = project?.built && project.view !== "compare" && project.view !== "film" ? project.view as ViewName : undefined;
+  project_message(project ? "Project opened locally." : "");
+  element<HTMLInputElement>("only_missing").checked = false;
   stop_engine();
   opened = next;
   is_current = false;
   result = undefined;
   bricks_panel.load(undefined);
-  page_index = 0;
-  Object.assign(parameters, { colour_swaps: [], lock_width: false, lock_depth: false, lock_height: false, keep_proportions: true });
+  page_index = project?.page ?? 0;
+  if (project) {
+    target_before_example = project.previous_target;
+    custom_target = !!project.custom_target;
+    parameters = project.parameters;
+    element<HTMLSelectElement>("unit").value = project.unit;
+  } else Object.assign(parameters, { colour_swaps: [], preferred_tyre: "", lock_width: false, lock_depth: false, lock_height: false, keep_proportions: true });
   joints_panel.load(next.type === "scene" ? next.joints : [], (next.type === "scene" && next.scene.body_names) || []);
   should_aim = true;
-  element<HTMLInputElement>("use_example_colours").checked = true;
-  if (next.type === "scene" && !next.scene.has_colour) set_uncoloured_source(next);
-  components_panel.load(next.type === "scene" ? list_components(next.scene) : [], next.type === "scene" ? next.removed : new Set());
+  element<HTMLInputElement>("use_example_colours").checked = project?.example_colours ?? true;
+  if (!project && next.type === "scene" && !next.scene.has_colour) set_uncoloured_source(next);
+  components_panel.load(next.type === "scene" ? list_components(next.scene) : [], next.type === "scene" ? next.removed : new Set(), next.type === "scene" ? next.scene : undefined);
   paint_panel.load(next.type === "scene" ? next.scene : undefined);
+  if (project && next.type === "scene") {
+    current_view = "source";
+    components_panel.restore(project.organisation, project.selection.components);
+    paint_panel.restore(project.selection);
+  }
   palette_panel.show([]);
+  show_inventory();
   element("file_name").textContent = next.name;
   element("export_status").textContent = "";
   write_controls();
@@ -552,22 +686,118 @@ function open_source(next: OpenedFile): void {
   show_view("source");
   draw_generate_bar();
   document.body.dataset.ready = "source";
+  if (project?.built) start_engine();
+}
+
+function project_message(message: string): void {
+  element("project_status").textContent = message;
+  element("project_status").hidden = !message;
+}
+
+function project_data(): Uint8Array {
+  return encode_project({
+    file: opened!, parameters, view: current_view, page: page_index, built: !!result && is_current,
+    previous_target: target_before_example, custom_target,
+    unit: element<HTMLSelectElement>("unit").value,
+    example_colours: element<HTMLInputElement>("use_example_colours").checked,
+    organisation: components_panel.organisation, selection: paint_panel.snapshot(),
+    edits: pending_edits ?? bricks_panel.snapshot(),
+  });
+}
+
+function show_comparison(): void {
+  if (!opened || !result) return;
+  const source: Source = opened.type === "scene" ? { type: "scene", scene: used_scene(opened) } : opened;
+  try {
+    comparison.show(source, { result, seconds: build_seconds }, pinned, parameters);
+  } catch (error) {
+    show_error(error instanceof Error ? error.message : "The comparison could not be drawn.");
+  }
+}
+
+function pin_build(): boolean {
+  if (!is_current || !result || is_running) return false;
+  try {
+    pinned = { data: project_data(), result: structuredClone(result), seconds: build_seconds };
+    comparison.use_pin();
+    return true;
+  } catch (error) {
+    show_error(error instanceof Error ? error.message : "The pin could not be created.");
+    return false;
+  }
+}
+
+element("pin_build").addEventListener("click", () => {
+  if (pin_build()) show_comparison();
+});
+element("restore_build").addEventListener("click", () => {
+  if (!pinned || is_running) return;
+  const choice = pinned;
+  const project = decode_project(choice.data.buffer as ArrayBuffer);
+  const alternative = pin_build() ? pinned : undefined;
+  open_source(project.file, { ...project, built: false });
+  pinned = alternative;
+  if (pinned) comparison.use_pin();
+  reopen_view = "compare";
+  finish(choice.result, choice.seconds);
+});
+for (const [button, factor] of [["smaller_build", 1 / 1.5], ["larger_build", 1.5]] as const) {
+  element(button).addEventListener("click", () => {
+    if (!pinned && !pin_build()) return;
+    comparison.use_pin();
+    parameters.target_pieces = Math.min(50000, Math.max(20, Math.round(parameters.target_pieces * factor)));
+    write_controls();
+    start_engine();
+  });
+}
+
+async function save_project(): Promise<void> {
+  if (!opened || is_running) return;
+  const button = element<HTMLButtonElement>("save_project");
+  button.disabled = true;
+  try {
+    const data = project_data();
+    const saved = await save_file(export_name() + ".foe", new Blob([data as Uint8Array<ArrayBuffer>], { type: "application/octet-stream" }));
+    if (saved === "saved") project_message("Saved locally with source and edits." + (parameters.inventory.length ? " Includes your parts inventory." : "") + (result && !is_current ? " Generate after reopening to apply changed settings." : ""));
+  } catch (error) {
+    project_message(error instanceof Error ? error.message : "This project could not be saved.");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function open_file(file: File): Promise<void> {
   stop_engine();
   show_error("");
   show_progress("Opening the file", 0);
-  leave_example();
+  const id = ++load_id;
   try {
-    if (image_extensions.includes(extension_of(file.name)) || file.type.startsWith("image/")) {
-      open_source({ name: file.name, type: "image", image: await load_image(file) });
+    if (extension_of(file.name) === "foe") {
+      const project = decode_project(await file.arrayBuffer());
+      if (id === load_id) open_source(project.file, project);
+    } else if (image_extensions.includes(extension_of(file.name)) || file.type.startsWith("image/")) {
+      const image = await load_image(file);
+      if (id !== load_id) return;
+      leave_example();
+      open_source({ name: file.name, type: "image", image });
     } else {
-      const { scene: loaded, up } = await load_model(file.name, await file.arrayBuffer());
+      if (["stp","step"].includes(extension_of(file.name))) {
+        reading_step = new AbortController();
+        draw_generate_bar();
+        show_progress("Reading STEP bodies, faces and colors", 0.1);
+      }
+      const buffer = await file.arrayBuffer();
+      if (id !== load_id) return;
+      const { scene: loaded, up } = await load_model(file.name, buffer, reading_step?.signal, show_progress);
+      if (id !== load_id) return;
+      reading_step = undefined;
+      leave_example();
       const scene = find_components(loaded, "bodies");
       open_source({ name: file.name, type: "scene", scene, up, turns: 0, joints: [], removed: new Set() });
     }
   } catch (error) {
+    if (id !== load_id) return;
+    reading_step = undefined;
     // Loaders throw technical errors for damaged files. Our own messages use the plain Error type.
     const is_readable = error instanceof Error && error.constructor === Error;
     fail(is_readable ? error.message : `${file.name} could not be read. The file is damaged or has a different format.`);
@@ -590,6 +820,7 @@ function update_base_colour(): void {
   set_uncoloured_source(opened);
   load_source(opened);
   components_panel.update_colours(list_components(opened.scene));
+  paint_panel.update_base_colour();
   update_visibility();
   if (current_view === "source") viewer.request_frame();
 }
@@ -598,8 +829,10 @@ async function open_model_example({ load, name, up, detail, suggested }: (typeof
   stop_engine();
   show_error("");
   show_progress("Opening the example", 0);
+  const id = ++load_id;
   try {
     const { default: data_url } = await load();
+    if (id !== load_id) return;
     const scene = find_components(read_example(Uint8Array.from(atob(data_url.slice(data_url.indexOf(",") + 1)), (letter) => letter.charCodeAt(0))), "bodies");
     leave_example();
     if (!custom_target && parameters.sizing === "pieces" && parameters.target_pieces === default_parameters.target_pieces) {
@@ -608,6 +841,7 @@ async function open_model_example({ load, name, up, detail, suggested }: (typeof
     }
     open_source({ name: `Example: ${name}`, type: "scene", scene, up, turns: 0, joints: [], removed: new Set(), suggested: scene.has_colour ? undefined : suggested });
   } catch (error) {
+    if (id !== load_id) return;
     console.error(error);
     fail("The example could not be loaded. Reload the page and try again.");
   }
@@ -640,7 +874,53 @@ async function run_export(button: HTMLButtonElement, action: (status: (text: str
   }
 }
 
+function show_inventory(extra = ""): void {
+  const items = parameters.inventory;
+  const total = items.reduce((sum, row) => sum + row[2], 0);
+  const message = items.length ? total.toLocaleString() + " pieces · " + items.length + " part and color combinations." : "Import a parts list to see what you already have and what to buy.";
+  element("inventory_status").textContent = extra ? message + " " + extra : message;
+  element("stock_option").hidden = element("clear_inventory").hidden = !items.length;
+  element("open_inventory").textContent = items.length ? "Replace list" : "Import CSV or XML";
+}
+
+function change_inventory(inventory: DesignParameters["inventory"], extra = ""): void {
+  const previous = parameters.inventory.length;
+  parameters.inventory = inventory;
+  show_inventory(extra);
+  element<HTMLInputElement>("only_missing").checked = false;
+  if (result && current_view === "parts") show_parts(result);
+  show_footer(current_view);
+  if (parameters.use_inventory && (inventory.length || previous)) mark_changed();
+}
+
 function listen_to_exports(): void {
+  element("open_inventory").addEventListener("click", () => element("inventory_input").click());
+  element("clear_inventory").addEventListener("click", () => change_inventory([]));
+  element("use_inventory").addEventListener("change", () => {
+    parameters.use_inventory = element<HTMLInputElement>("use_inventory").checked;
+    mark_changed();
+  });
+  element("inventory_input").addEventListener("change", async (event) => {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error("Choose a parts list under 8 MB.");
+      const { inventory, ignored, format } = parse_inventory(await file.text());
+      change_inventory(inventory, format + (ignored ? " · Skipped " + ignored + " unrecognized or invalid rows." : " imported."));
+    } catch (e) {
+      show_inventory(e instanceof Error ? e.message : "Could not read this parts list.");
+    }
+  });
+  element("only_missing").addEventListener("change", () => { if (result) show_parts(result); });
+  element("buy_xml").addEventListener("click", ({ currentTarget }) =>
+    run_export(currentTarget as HTMLButtonElement, async () => {
+      const { missing } = purchase_list(result!.bom, parameters.inventory);
+      const saved = await save_file(export_name() + "-to-buy.xml", new Blob([bricklink_xml(missing)], { type: "application/xml" }));
+      return saved === "saved" ? "BrickLink list saved with only missing parts." : "";
+    }));
+
   element("save_book").addEventListener("click", ({ currentTarget }) =>
     run_export(currentTarget as HTMLButtonElement, async (status) => {
       const name = export_name();
@@ -650,17 +930,23 @@ function listen_to_exports(): void {
   );
   element("save_package").addEventListener("click", ({ currentTarget }) =>
     run_export(currentTarget as HTMLButtonElement, async () => {
-      const { strToU8, zipSync } = await import("fflate");
       const { model, root, bom } = result!;
       const name = export_name();
       const pick_a_brick = pick_a_brick_csv(bom);
-      const files = {
+      const files: Record<string, string> = {
         "bricklink-wanted-list.xml": bricklink_xml(bom),
         "rebrickable-parts.csv": rebrickable_csv(bom),
         "pick-a-brick.csv": pick_a_brick.csv,
         "parts-list.csv": full_csv(bom),
         [`${name}.ldr`]: ldraw_file(model, root, name),
       };
+      if (parameters.inventory.length) {
+        const { missing } = purchase_list(bom, parameters.inventory);
+        files["to-buy/bricklink-wanted-list.xml"] = bricklink_xml(missing);
+        files["to-buy/rebrickable-parts.csv"] = rebrickable_csv(missing);
+        files["to-buy/parts-list.csv"] = full_csv(missing);
+        files["to-buy/pick-a-brick.csv"] = pick_a_brick_csv(missing).csv;
+      }
       const zip = zipSync(Object.fromEntries(Object.entries(files).map(([path, text]) => [path, strToU8(text)])));
       const outcome = await save_file(`${name}-parts.zip`, new Blob([zip as Uint8Array<ArrayBuffer>], { type: "application/zip" }));
       const missing = pick_a_brick.missing.length;
@@ -696,7 +982,7 @@ function show_palette(): void {
 /** Show the selected components and faces in the picture. */
 function mark_selection(): void {
   if (opened?.type !== "scene") return;
-  viewer.source.mark(components_panel.selected, opened.removed, paint_panel.faces);
+  viewer.source.mark(paint_panel.marked_bodies, opened.removed, paint_panel.faces);
   if (current_view === "source") viewer.request_frame();
   else if (components_panel.selected.size > 0) show_view("source");
 }
@@ -707,6 +993,9 @@ const bricks_panel = new BricksPanel(
     // The steps and the film hold the parts of each step, so make them again.
     pages = make_pages(result);
     timelapse_panel.load(result.model, build_order.pieces);
+    viewer.load(result.model);
+    picture_maker?.load(result.model);
+    update_lid();
     viewer.show(all_ids(), bricks_panel.selected);
     show_palette();
     show_footer(current_view);
@@ -726,7 +1015,21 @@ const components_panel = new ComponentsPanel(
     if (current_view === "source") show_source_stats();
     mark_changed();
   },
+  names => {
+    joints_panel.rename_bodies(names);
+    const field = element<HTMLSelectElement>("lid_body");
+    element("lid_body_field").hidden = element("lid_body_note").hidden = names.length < 2;
+    field.replaceChildren(new Option("Detect automatically", ""), ...names.map((name,id) => new Option(`${id+1}. ${name}`,String(id))));
+    field.value = opened?.type === "scene" ? String(opened.scene.lid_id ?? "") : "";
+  },
 );
+element<HTMLSelectElement>("lid_body").addEventListener("change", ({ currentTarget }) => {
+  if (opened?.type !== "scene") return;
+  const value = (currentTarget as HTMLSelectElement).value;
+  if (value === "") delete opened.scene.lid_id;
+  else opened.scene.lid_id = Number(value);
+  mark_changed();
+});
 const paint_panel = new PaintPanel(components_panel, mark_selection, (colour) => {
   viewer.source.repaint();
   if (current_view === "source") viewer.request_frame();
@@ -739,6 +1042,24 @@ const paint_panel = new PaintPanel(components_panel, mark_selection, (colour) =>
   mark_changed();
 });
 const motion_panel = new MotionPanel(element("motion"), (values) => viewer.pose(values));
+function update_lid(refit = false): void {
+  if (!result || element("lid_controls").hidden) return;
+  const percent = element<HTMLInputElement>("lid_lift").valueAsNumber;
+  const mm = Math.round(percent * Math.max(35, result.size_mm[2] * 0.6) / 100);
+  element("lid_height").textContent = mm ? mm + " mm" : "Closed";
+  element("lid_toggle").textContent = mm ? "Close" : "Open";
+  viewer.lift_lid(mm);
+  if (refit) {
+    viewer.show(all_ids(), bricks_panel.selected);
+    viewer.aim(all_ids(), viewer.direction());
+  }
+}
+element("lid_lift").addEventListener("input", () => update_lid(true));
+element("lid_toggle").addEventListener("click", () => {
+  const lift = element<HTMLInputElement>("lid_lift");
+  lift.value = lift.valueAsNumber ? "0" : "100";
+  update_lid(true);
+});
 element("add_joint").addEventListener("click", () => joints_panel.add());
 element("reset_palette").addEventListener("click", () => {
   parameters.colour_swaps = [];
@@ -757,7 +1078,7 @@ const controls = element<HTMLFormElement>("controls");
 controls.addEventListener("submit", (event) => event.preventDefault());
 controls.addEventListener("input", (event) => {
   const { id } = event.target as HTMLElement;
-  if (id === "file_input" || id === "up_axis" || (event.target as HTMLElement).closest("#joints, #paint_section, #bricks_section")) return;
+  if (id === "file_input" || id === "up_axis" || (event.target as HTMLElement).closest("#joints, #paint_section, #bricks_section, #components_section, #project_tools, #inventory_section")) return;
   const lock = locks.find((item) => item.lock === id);
   if (lock && result && (event.target as HTMLInputElement).checked) {
     // A new lock keeps the size of the build as it is now.
@@ -802,7 +1123,8 @@ function source_turned(): void {
 }
 
 element("generate").addEventListener("click", () => {
-  if (is_running) mark_changed();
+  if (reading_step) stop_engine();
+  else if (is_running) mark_changed();
   else start_engine();
 });
 
@@ -837,16 +1159,22 @@ stage_canvas.addEventListener("pointerup", ({ clientX, clientY }) => {
     return;
   }
   if (paint_panel.mode === "faces") paint_panel.toggle_face(place.triangle);
+  else if (paint_panel.mode === "materials") paint_panel.toggle_material(place.triangle);
   else components_panel.toggle(place.component);
   show_picker("paint_picker");
 });
 element("step_scope").addEventListener("change", () => show_page(page_index, true));
+element("find_connection").addEventListener("click", inspect_connection);
+element("connection_piece").addEventListener("change", () => {
+  if (current_view === "steps" && !element("restore_step").hidden) inspect_connection();
+});
+element("restore_step").addEventListener("click", () => show_page(page_index, true));
 element("another_layout").addEventListener("click", () => {
   parameters.seed++;
   start_engine();
 });
 element("reset_controls").addEventListener("click", () => {
-  parameters = { ...default_parameters };
+  parameters = { ...default_parameters, inventory: parameters.inventory };
   target_before_example = undefined;
   custom_target = false;
   element<HTMLInputElement>("use_example_colours").checked = true;
@@ -858,7 +1186,9 @@ element("samples").addEventListener("click", ({ target }) => {
   const name = (target as HTMLElement).dataset.sample;
   if (name) open_sample(name);
 });
-element<HTMLInputElement>("file_input").addEventListener("change", ({ target }) => {
+element("open_project").addEventListener("click", () => element("project_input").click());
+element("save_project").addEventListener("click", save_project);
+for (const id of ["file_input", "project_input"]) element<HTMLInputElement>(id).addEventListener("change", ({ target }) => {
   const input = target as HTMLInputElement;
   if (input.files?.[0]) void open_file(input.files[0]);
   input.value = "";
@@ -879,11 +1209,13 @@ element("step_back").addEventListener("click", () => show_page(page_index - 1));
 element("step_next").addEventListener("click", () => show_page(page_index + 1));
 element<HTMLInputElement>("step_slider").addEventListener("input", ({ target }) => show_page((target as HTMLInputElement).valueAsNumber - 1));
 window.addEventListener("keydown", ({ key, target }) => {
+  if (element<HTMLDialogElement>("library").open) return;
   if (current_view === "source" && (key === "Delete" || key === "Backspace") && !(target as HTMLElement).matches("input, select, textarea")) components_panel.remove_selected();
   if (current_view !== "steps" || (target as HTMLElement).matches("input, select, textarea")) return;
   if (key === "ArrowLeft") show_page(page_index - 1);
   if (key === "ArrowRight") show_page(page_index + 1);
 });
 listen_to_exports();
+setup_library(part_image, () => parameters.inventory, change_inventory, () => result?.bom ?? []);
 write_controls();
 open_sample("duck");

@@ -5,6 +5,7 @@ import type { VoxelGrid } from "./types";
 export function resize_grid(grid: VoxelGrid, nx: number, ny: number, nz: number, offset_x: number, offset_y: number, offset_z: number): VoxelGrid {
   const cells = new Int16Array(nx * ny * nz).fill(empty_cell);
   const coverage = new Uint8Array(cells.length);
+  const features = grid.features && new Uint8Array(cells.length);
   const first_x = Math.max(0, -offset_x);
   const end_x = Math.min(grid.nx, nx - offset_x);
   if (end_x > first_x) {
@@ -14,10 +15,11 @@ export function resize_grid(grid: VoxelGrid, nx: number, ny: number, nz: number,
         const to = offset_x + first_x + nx * (y + offset_y + ny * (z + offset_z));
         cells.set(grid.cells.subarray(from + first_x, from + end_x), to);
         coverage.set(grid.coverage.subarray(from + first_x, from + end_x), to);
+        if (features) features.set(grid.features!.subarray(from + first_x, from + end_x), to);
       }
     }
   }
-  return { nx, ny, nz, cells, coverage };
+  return { nx, ny, nz, cells, coverage, features };
 }
 
 /** First and last filled cell on each axis. `high` is -1 when nothing is filled. */
@@ -88,6 +90,7 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number, allow_
 
   const labels = new Int32Array(block_count).fill(-1);
   const sizes: number[] = [];
+  const protected_labels = new Set<number>();
   const first_blocks: number[] = [];
   for (let start = 0; start < block_count; start++) {
     if (labels[start] >= 0 || !block_filled(start)) continue;
@@ -97,6 +100,7 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number, allow_
     labels[start] = label;
     for (let block = open.pop(); block !== undefined; block = open.pop()) {
       size++;
+      if (grid.features?.[cell_of(block)] === 2) protected_labels.add(label);
       for (let direction = 0; direction < 6; direction++) {
         const neighbour = block + steps[direction];
         if (has_neighbour(block, direction) && labels[neighbour] < 0 && block_filled(neighbour)) {
@@ -143,7 +147,7 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number, allow_
   const joined = new Set([main]);
   if (allow_base && first_blocks[main] < layer) {
     for (let label = 0; label < sizes.length; label++) {
-      if (label === main || first_blocks[label] >= layer || sizes[label] < min_size) continue;
+      if (label === main || first_blocks[label] >= layer || (sizes[label] < min_size && !protected_labels.has(label))) continue;
       joined.add(label);
       absorb(label);
       result.needs_base = true;
@@ -160,7 +164,7 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number, allow_
         if (label >= 0) {
           // A thin, angled detail can fall below the fill threshold for one or
           // two cells. Only reconnect it if the source spans the entire gap.
-          if (sizes[label] < min_size) {
+          if (sizes[label] < min_size && !protected_labels.has(label)) {
             if (distance[block] > 2 || grid.coverage[cell_of(neighbour)] < 32) continue;
             let supported = true;
             for (let step = block; distance[step] > 0; step += steps[arrival[step] ^ 1]) {
@@ -176,7 +180,7 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number, allow_
           joined.add(label);
           result.bridged++;
           absorb(label);
-        } else if (distance[block] < max_gap) {
+        } else if (distance[block] < max_gap && grid.features?.[cell_of(neighbour)] !== 1) {
           distance[neighbour] = distance[block] + 1;
           arrival[neighbour] = direction;
           front.push(neighbour);
@@ -184,6 +188,9 @@ export function join_loose_bodies(grid: VoxelGrid, vertical_step: number, allow_
       }
     }
   }
+  // Preserve a marked island even if a protected opening blocks every route.
+  // The attachment check will flag it as disconnected, so the user can revise it.
+  for (const label of protected_labels) joined.add(label);
   for (let block = 0; block < block_count; block++) {
     if (labels[block] < 0 || joined.has(labels[block])) continue;
     for (let plate = 0; plate < vertical_step; plate++) cells[cell_of(block) + plate * layer] = empty_cell;
@@ -232,7 +239,10 @@ export function hollow_out(grid: VoxelGrid, shell_studs: number, reinforce: bool
       if (!voids[band][cell]) continue;
       const is_pillar = reinforce && (cell % nx) % pillar_pitch < 2 && Math.floor(cell / nx) % pillar_pitch < 2;
       if (is_pillar) continue;
-      for (let plate = 0; plate < band_plates; plate++) cells[cell + layer * (band * band_plates + plate)] = empty_cell;
+      for (let plate = 0; plate < band_plates; plate++) {
+        const at = cell + layer * (band * band_plates + plate);
+        if (grid.features?.[at] !== 2) cells[at] = empty_cell;
+      }
     }
   }
 }
@@ -306,7 +316,7 @@ export function add_tile_layer(grid: VoxelGrid, highest_layer = Infinity): Voxel
       const index = cell + layer * z;
       const full = [0, 1, 2].every((plate) => grid.cells[index - plate * layer] !== empty_cell);
       const exposed = z + 1 >= grid.nz || grid.cells[index + layer] === empty_cell;
-      if (!full || !exposed || !sees_sky(grid, index + layer)) continue;
+      if (!full || !exposed || grid.features?.[index + layer] === 1 || !sees_sky(grid, index + layer)) continue;
       result.cells[index + layer] = grid.cells[index];
       result.coverage[index + layer] = 255;
     }

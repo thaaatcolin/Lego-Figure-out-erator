@@ -1,12 +1,11 @@
 import { Color, SRGBColorSpace, TextureLoader, Vector3 } from "three";
 import type { BufferGeometry, Material, Mesh, MeshStandardMaterial, Object3D } from "three";
-import { import_step, name_bodies } from "./step_text";
-import type { StepMesh, StepNode } from "./step_text";
-import type { Axis, JointDefinition, RasterImage, SceneGeometry } from "../core/types";
+import { SceneCollector } from "./scene";
+export { SceneCollector, from_step_meshes } from "./scene";
+import type { Axis, JointDefinition, ProgressCallback, RasterImage, SceneGeometry } from "../core/types";
 
 export const model_extensions = ["stl", "obj", "glb", "gltf", "step", "stp"];
 export const image_extensions = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
-const max_triangles = 3_000_000;
 const texture_limit = 1024;
 
 export type UpAxis = "x" | "y" | "z" | "-x" | "-y" | "-z";
@@ -22,63 +21,7 @@ export function extension_of(name: string): string {
   return name.slice(name.lastIndexOf(".") + 1).toLowerCase();
 }
 
-/** Collects triangles from any source. */
-export class SceneCollector {
-  private readonly positions: number[] = [];
-  private readonly colours: number[] = [];
-  private readonly uvs: number[] = [];
-  private readonly texture_indices: number[] = [];
-  private readonly textures: RasterImage[] = [];
-  private has_colour = false;
-  private readonly body_names: string[] = [];
-  private readonly body_ids: number[] = [];
-  private readonly face_ids: number[] = [];
-
-  /** The next triangles belong to a new body. */
-  start_body(name: string): void {
-    this.body_names.push(name);
-  }
-
-  add_texture(texture: RasterImage): number {
-    this.has_colour = true;
-    return this.textures.push(texture) - 1;
-  }
-
-  mark_coloured(): void {
-    this.has_colour = true;
-  }
-
-  add_corner(x: number, y: number, z: number, red: number, green: number, blue: number, u = 0, v = 0): void {
-    this.positions.push(x, y, z);
-    this.colours.push(red, green, blue);
-    this.uvs.push(u, v);
-  }
-
-  /** `face` is the number of the CAD face, for files that have faces. */
-  close_triangle(texture: number, face?: number): void {
-    if (face !== undefined) this.face_ids.push(face);
-    this.texture_indices.push(texture);
-    this.body_ids.push(Math.max(0, this.body_names.length - 1));
-    if (this.texture_indices.length > max_triangles) throw new Error("The file has more than 3 million triangles. Simplify it first.");
-  }
-
-  build(): SceneGeometry {
-    if (this.texture_indices.length === 0) throw new Error("The file contains no surfaces.");
-    if (this.positions.some((value) => !Number.isFinite(value))) throw new Error("The file contains invalid coordinates.");
-    return {
-      positions: Float32Array.from(this.positions),
-      colours: Uint8Array.from(this.colours),
-      uvs: this.textures.length > 0 ? Float32Array.from(this.uvs) : new Float32Array(0),
-      texture_indices: Int16Array.from(this.texture_indices),
-      textures: this.textures,
-      has_colour: this.has_colour,
-      ...(this.body_names.length > 1 ? { body_ids: Uint16Array.from(this.body_ids), body_names: this.body_names } : {}),
-      ...(this.face_ids.length > 0 ? { face_ids: Uint32Array.from(this.face_ids) } : {}),
-    };
-  }
-}
-
-export async function load_model(name: string, content: ArrayBuffer): Promise<LoadedModel> {
+export async function load_model(name: string, content: ArrayBuffer, signal?: AbortSignal, report?: ProgressCallback): Promise<LoadedModel> {
   switch (extension_of(name)) {
     case "stl": {
       const { STLLoader } = await import("three/examples/jsm/loaders/STLLoader.js");
@@ -107,55 +50,31 @@ export async function load_model(name: string, content: ArrayBuffer): Promise<Lo
     }
     case "step":
     case "stp":
-      return { scene: await load_step(content), up: "z" };
+      return { scene: await load_step(content, signal, report), up: "z" };
     default:
       throw new Error("This file type is not supported. Use STL, OBJ, GLB, STEP, PNG, JPG or WebP.");
   }
 }
 
-async function load_step(content: ArrayBuffer): Promise<SceneGeometry> {
-  const [{ default: start_occt }, { default: wasm_url }] = await Promise.all([import("occt-import-js"), import("occt-import-js/dist/occt-import-js.wasm?url")]);
-  const occt = await start_occt({ locateFile: () => wasm_url });
-  const { meshes, root, colour_names } = import_step(occt, new Uint8Array(content), { linearUnit: "millimeter", linearDeflectionType: "bounding_box_ratio", linearDeflection: 0.001, angularDeflection: 0.5 });
-  return from_step_meshes(meshes, root, colour_names);
-}
-
-/** The colours of the meshes are sRGB, 0..1. */
-export function from_step_meshes(meshes: StepMesh[], root: StepNode = { name: "", meshes: [], children: [] }, colour_names: Record<string, string> = {}): SceneGeometry {
-  const collector = new SceneCollector();
-  const names = name_bodies(meshes, root);
-  const solids: SceneGeometry["body_solids"] = [];
-  const bodies: string[] = [];
-  let first_face = 0;
-  for (const [number, mesh] of meshes.entries()) {
-    if (mesh.index.array.length === 0) continue;
-    collector.start_body(names[number]);
-    bodies.push(names[number]);
-    solids.push(mesh.solid);
-    const faces = mesh.brep_faces ?? [];
-    const ranges = new Int32Array(mesh.index.array.length / 3).fill(-1);
-    for (const [id, face] of faces.entries()) {
-      if (face.first < 0 || face.last < face.first || face.last >= ranges.length) continue;
-      ranges.fill(id, face.first, face.last + 1);
-      if (face.color) collector.mark_coloured();
-    }
-    if (mesh.color) collector.mark_coloured();
-    const { array } = mesh.attributes.position;
-    for (let index = 0; index < mesh.index.array.length; index += 3) {
-      const face = ranges[index / 3];
-      const [red, green, blue] = (faces[face]?.color ?? mesh.color ?? [0.63, 0.65, 0.66]).map((value) => Math.round(value * 255));
-      for (let corner = 0; corner < 3; corner++) {
-        const vertex = 3 * mesh.index.array[index + corner];
-        collector.add_corner(array[vertex], array[vertex + 1], array[vertex + 2], red, green, blue);
-      }
-      // Topological faces can share vertices. Only OCCT's triangle ranges define the face.
-      collector.close_triangle(-1, first_face + (face >= 0 ? face : faces.length + index / 3));
-    }
-    first_face += faces.length + ranges.length;
-  }
-  const scene = collector.build();
-  if (!meshes.some((mesh) => mesh.brep_faces?.length)) delete scene.face_ids;
-  return { ...scene, colour_names, body_names: bodies, body_solids: solids, body_ids: scene.body_ids ?? new Uint16Array(scene.positions.length / 9) };
+function load_step(content: ArrayBuffer, signal?: AbortSignal, report?: ProgressCallback): Promise<SceneGeometry> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const worker = new Worker(new URL("./step.worker.ts", import.meta.url), { type: "module" });
+    const cancel = () => { worker.terminate(); reject(signal!.reason); };
+    const finish = () => {
+      signal?.removeEventListener("abort",cancel);
+      worker.terminate();
+    };
+    signal?.addEventListener("abort",cancel,{ once:true });
+    worker.onmessage = ({ data }) => {
+      if (data.stage) { report?.(data.stage,data.fraction); return; }
+      finish();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data.scene);
+    };
+    worker.onerror = () => { finish(); reject(new Error("The STEP reader stopped. Try a smaller export or reopen the app.")); };
+    worker.postMessage(content,[content]);
+  });
 }
 
 function from_geometry(geometry: BufferGeometry): SceneGeometry {

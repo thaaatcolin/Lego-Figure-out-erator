@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { parts } from "../src/core/catalog";
 import { default_parameters, generate } from "../src/core/generate";
 import { sample_duck, sample_house } from "../src/core/samples";
 import type { DesignParameters, Source } from "../src/core/types";
@@ -29,6 +30,12 @@ describe("3D sources give a valid build", () => {
   });
 });
 
+test("bricks only ignores enabled advanced options even outside the UI", () => {
+  const result = generate(duck, { ...default_parameters, piece_style: "bricks", use_slopes: true, use_side_studs: true, use_tiles: true });
+  expect(result.model.pieces.every(p => parts[p.part].kind === "brick")).toBe(true);
+  expect(check_build(result)).toEqual([]);
+});
+
 describe("limits", () => {
   test("the piece target is met within 15 percent", () => {
     const { model } = generate(duck, { ...default_parameters, target_pieces: 600 });
@@ -55,5 +62,14 @@ describe("limits", () => {
   test("the same seed gives the same model", () => {
     const run = () => JSON.stringify(generate(duck, { ...default_parameters, target_pieces: 200 }).model);
     expect(run()).toBe(run());
+  });
+
+  test("trying a different layout keeps the scale selected for a piece target", () => {
+    const run = (seed: number) => generate(house, { ...default_parameters, target_pieces: 150, seed });
+    const first = run(1);
+    const alternative = run(3);
+    expect(alternative.size_mm).toEqual(first.size_mm);
+    expect(alternative.model.pieces).not.toEqual(first.model.pieces);
+    expect(check_build(alternative)).toEqual([]);
   });
 });

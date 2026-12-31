@@ -1,4 +1,5 @@
 import { colours, element_id_of, estimate_unit_cost, parts } from "./catalog";
+import { equipment, needs_spacer, wheel_dimensions } from "./wheel_parts";
 import type { Assembly, BomLine, BrickModel, Piece } from "./types";
 
 export function make_bom(pieces: Piece[]): BomLine[] {
@@ -71,6 +72,16 @@ export function ldraw_placement(piece: Piece): { origin: [number, number, number
   const [facing_x, facing_z] = [[1, 0], [0, 1], [-1, 0], [0, -1]][piece.facing];
   const { kind } = parts[piece.part];
   const rotation = facing_matrix(facing_x, facing_z);
+  if (equipment(piece.part)) {
+    const { offset, set } = wheel_dimensions(piece.part, piece.wheel_set);
+    // The bead of 18976, and both parts in the 86652/32019 pair, are off centre in LDraw.
+    const datum = kind === "wheel" && needs_spacer(set) ? 6 : (kind === "wheel" || kind === "tyre") && set.diameter === 62.4 ? 9.5 : 0;
+    const shift = Math.round(offset * 5) / 2 - datum;
+    const origin: [number,number,number] = [centre_x + shift*facing_x, -8*piece.z - pin_height, centre_z + shift*facing_z];
+    // The shaft stop is on local +X, inboard. Rims and tires point out along local -Z.
+    const matrix: Matrix = kind === "wheel_axle" ? [-facing_x,0,facing_z,0,1,0,-facing_z,0,-facing_x] : rotation;
+    return { origin, matrix };
+  }
   if (kind === "pin") return { origin: [centre_x, -8 * piece.z - pin_height, centre_z], matrix: piece.facing === 0 ? along_x : along_y };
   if (kind === "axle") return { origin: [centre_x, -8 * (piece.z + piece.size_z / 2), centre_z], matrix: axle_upright };
   // A bush on top of a plate stands on it. A bush below a guide plate touches it.
@@ -88,7 +99,21 @@ export function ldraw_placement(piece: Piece): { origin: [number, number, number
     case "inverted_slope":
       return { origin: [centre_x - 10 * facing_x, top, centre_z - 10 * facing_z], matrix: rotation };
     case "cheese_slope":
+    case "bow":
       return { origin: [centre_x, -8 * piece.z, centre_z], matrix: rotation };
+    case "windscreen":
+      return { origin: [centre_x - 10 * facing_x, top, centre_z - 10 * facing_z], matrix: rotation };
+    case "panel":
+      return { origin: [centre_x, top, centre_z], matrix: facing_matrix(-facing_x,-facing_z) };
+    case "window":
+      return { origin: [centre_x, top, centre_z], matrix: rotation };
+    case "wedge":
+    case "corner": {
+      const [c,s] = [[1,0],[0,1],[-1,0],[0,-1]][(piece.facing + Number(kind === "wedge")) % 4];
+      // 2420's datum is its elbow stud, 26601's datum is the footprint centre.
+      const shift = kind === "corner" ? 10 : 0;
+      return { origin:[centre_x-shift*(c-s),top,centre_z-shift*(s+c)], matrix:[c,0,-s,0,1,0,s,0,c] };
+    }
     case "side_stud_brick":
       return { origin: [centre_x, top, centre_z], matrix: rotation };
     default:

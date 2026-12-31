@@ -248,6 +248,9 @@ export function repair_connections(layout: Layout, random: Random, max_rounds: n
   const groups = new PieceGroups(layout);
   const list_loose = () => layout.pieces.flatMap((piece, id) => (piece && groups.group_of(id) !== groups.main ? [id] : []));
   let loose = list_loose();
+  // The grid includes headroom for repairs. Favor a support inside the
+  // original height before growing the roof by a plate or a whole brick.
+  const top = layout.pieces.reduce((z, p) => p ? Math.max(z, p.z + p.size_z) : z, 0);
   const rounds = max_rounds + 60 * groups.count;
   let failures = 0;
   for (let round = 0; round < rounds && groups.count > 1 && failures < most_failures; round++) {
@@ -262,7 +265,8 @@ export function repair_connections(layout: Layout, random: Random, max_rounds: n
         failures = 0;
         continue;
       }
-      const support = add_support(layout, contacts, groups);
+      // Try a few other local layouts before allowing a taller support.
+      const support = add_support(layout, contacts, groups, pressure > 4 ? layout.nz : top);
       if (support !== undefined) {
         result.added_supports++;
         groups.compare([], [], [support])!.commit();
@@ -286,9 +290,20 @@ export function repair_connections(layout: Layout, random: Random, max_rounds: n
     // Only small loose groups can go. A large loose group stays, and the report says so.
     const total = groups.piece_count;
     const largest_loose = Math.max(3, Math.min(400, total * 0.08), Math.min(8, total * 0.3));
+    const keep = new Set<number>();
+    // A mounting brick must keep its support. A marked feature must remain
+    // visible even if the only possible bridge would fill a protected opening.
+    const retain = (id: number) => {
+      const group = groups.group_of(id);
+      if (group !== undefined) keep.add(group);
+    };
+    for (const id of layout.locked) retain(id);
+    layout.grid.features?.forEach((level, cell) => {
+      if (level === 2 && layout.owner[cell] >= 0) retain(layout.owner[cell]);
+    });
     const doomed = layout.pieces.flatMap((piece, id) => {
       const group = groups.group_of(id);
-      return piece && group !== undefined && group !== groups.main && groups.size_of(group) <= largest_loose && !layout.locked.has(id) ? [id] : [];
+      return piece && group !== undefined && group !== groups.main && groups.size_of(group) <= largest_loose && !keep.has(group) ? [id] : [];
     });
     result.removed_pieces = doomed.length;
     for (const id of doomed) {
@@ -303,7 +318,9 @@ export function repair_connections(layout: Layout, random: Random, max_rounds: n
 function clear_cells(layout: Layout, piece: Piece): void {
   for (let z = piece.z; z < piece.z + piece.size_z; z++)
     for (let y = piece.y; y < piece.y + piece.size_y; y++)
-      for (let x = piece.x; x < piece.x + piece.size_x; x++) layout.cells[layout.index_of(x, y, z)] = empty_cell;
+      for (let x = piece.x; x < piece.x + piece.size_x; x++) {
+        if (layout.owner_at(x,y,z) < 0) layout.cells[layout.index_of(x, y, z)] = empty_cell;
+      }
 }
 
 const contact_limit = 40;
@@ -452,8 +469,9 @@ function rebuild_area(layout: Layout, [x, y, z]: Contact, groups: PieceGroups, r
 }
 
 /** Lay one extra piece over or under two neighbours to join them. Returns the id of the new piece. */
-function add_support(layout: Layout, contacts: Contact[], groups: PieceGroups): number | undefined {
-  return try_support(layout, contacts, groups, true) ?? try_support(layout, contacts, groups, false);
+function add_support(layout: Layout, contacts: Contact[], groups: PieceGroups, top: number): number | undefined {
+  return try_support(layout, contacts, groups, true, top)
+    ?? try_support(layout, contacts, groups, false, top);
 }
 
 /** The most common colour around a new piece, so that it does not stand out. */
@@ -469,7 +487,7 @@ function surrounding_colour(layout: Layout, [x, y, z]: Contact, height: number):
   return [...counts].sort((first, second) => second[1] - first[1])[0]?.[0];
 }
 
-function try_support(layout: Layout, contacts: Contact[], groups: PieceGroups, only_hidden: boolean): number | undefined {
+function try_support(layout: Layout, contacts: Contact[], groups: PieceGroups, only_hidden: boolean, ceiling: number): number | undefined {
   const is_brick_style = layout.options.style === "bricks";
   const height = is_brick_style ? 3 : 1;
   const part = find_part(is_brick_style ? "brick" : "plate", 2, 1);
@@ -485,7 +503,7 @@ function try_support(layout: Layout, contacts: Contact[], groups: PieceGroups, o
       const over = top === other.z + other.size_z && has_stud(piece, x, y) && has_stud(other, other_x, other_y);
       const under = piece.z === other.z && piece.z >= height && has_tube(piece, x, y) && has_tube(other, other_x, other_y);
       for (const base of [under ? piece.z - height : -1, over ? top : -1]) {
-        if (base < 0 || base + height > layout.nz) continue;
+        if (base < 0 || base + height > ceiling) continue;
         let is_free = true;
         for (let plate = base; plate < base + height; plate++) {
           for (const [cell_x, cell_y] of [[x, y], [other_x, other_y]]) {
@@ -530,7 +548,7 @@ export function reduce_pieces(layout: Layout, random: Random, rounds: number, on
  * occupied cells or their colors. Mounted parts and rigs need their own IDs. */
 export function reinforce_weak_joints(layout: Layout, random: Random): void {
   const { nx, ny, nz, pieces } = layout;
-  if (!pieces.length || layout.mounts.size || layout.locked.size) return;
+  if (!pieces.length || layout.mounts.size) return;
   // A load check visits the whole model. Bound the total work on large builds.
   const rounds = Math.min(48, Math.floor(150_000 / pieces.length));
   if (!rounds) return;

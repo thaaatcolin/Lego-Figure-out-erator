@@ -34,7 +34,31 @@ PARTS = [
     ("2780", "pin", 2, 2, 3), ("3713", "bush", 2, 2, 3),
     ("3707", "axle", 2, 2, 20), ("3737", "axle", 2, 2, 25), ("3708", "axle", 2, 2, 30),
 ]
+# The order of the original records is part of the saved project format.
+SPECIAL = [
+    # For bows and glazing the first dimension is across the curve.
+    ("11477", "bow", 1, 2, 2), ("15068", "bow", 2, 2, 2),
+    ("3062b", "round", 1, 1, 3), ("6141", "round", 1, 1, 1), ("35480", "round", 2, 1, 1),
+    ("4032a", "round", 2, 2, 1), ("98138", "round_tile", 1, 1, 1), ("14769", "round_tile", 2, 2, 1),
+    ("59900", "cone", 1, 1, 3), ("2412b", "grille", 2, 1, 1),
+    ("2420", "corner", 2, 2, 1), ("26601", "wedge", 2, 2, 1),
+    ("3823", "windscreen", 4, 2, 6), ("60592", "window", 2, 1, 6),
+    ("4865b", "panel", 2, 1, 3), ("87552", "panel", 2, 1, 6),
+    ("4490", "arch", 3, 1, 3),
+    # Each hardware part shares its bearing brick's anchor. Precise mm
+    # dimensions and the matching pairs are in wheels.ts.
+    ("18976", "wheel", 2, 1, 3), ("56904", "wheel", 2, 1, 3), ("56145", "wheel", 2, 1, 3),
+    ("92402", "tyre", 2, 1, 3), ("56898", "tyre", 2, 1, 3), ("55976", "tyre", 2, 1, 3),
+    ("24316", "wheel_axle", 2, 1, 3), ("87083", "wheel_axle", 2, 1, 3),
+    ("32123b", "wheel_bush", 2, 1, 3),
+    ("18977", "tyre", 2, 1, 3), ("32019", "tyre", 2, 1, 3),
+    ("86652", "wheel", 2, 1, 3), ("44771", "tyre", 2, 1, 3),
+    ("56907", "tyre", 2, 1, 3), ("49294", "wheel", 2, 1, 3),
+    ("15462", "wheel_axle", 2, 1, 3),
+]
 JOINT_KINDS = {"pin_brick", "holed_plate", "round_brick", "turntable_base", "turntable_top", "pin", "bush", "axle"}
+COLOUR_ORDER = [0,15,71,72,4,14,70,1,19,2,25,28,272,27,320,84,322,191,10,484,308,288,3,78,29,85,321,378,5,26,226,73,30,323,212,379,326,31,1050,92,158,1136,1062,1089,1147]
+TRANSPARENT = [47, 41, 36, 182, 46, 33, 40, 1095]
 EXCLUDED_COLOUR_WORDS = ("Chrome", "Metallic", "Pearl", "Flat Silver", "Glow", "Speckle", "Glitter", "Modulex", "[")
 MIN_LAST_YEAR = 2020
 # These names work in old and new LDraw libraries. New libraries redirect them to the latest mould.
@@ -43,7 +67,7 @@ LDRAW_NAMES = {"3023": "3023", "3665": "3665", "3660": "3660"}
 
 def main(database_path: str, output_path: str) -> None:
     database = sqlite3.connect(database_path)
-    part_ids = [part[0] for part in PARTS]
+    part_ids = [part[0] for part in PARTS + SPECIAL]
     marks = ",".join("?" * len(part_ids))
     usage = {}
     for part, colour, sets, last_year in database.execute(
@@ -66,23 +90,29 @@ def main(database_path: str, output_path: str) -> None:
     # Joint parts come in few colours, so they do not decide which colours the catalog has.
     palette_parts = [part[0] for part in PARTS if part[1] not in JOINT_KINDS]
     colours = []
-    for colour, name, rgb in database.execute("SELECT id, name, rgb FROM colors WHERE NOT is_trans AND y2 >= 2024 ORDER BY num_sets DESC"):
+    for colour in COLOUR_ORDER + TRANSPARENT:
+        name, rgb = database.execute("SELECT name, rgb FROM colors WHERE id=?", (colour,)).fetchone()
+        # The source snapshot repeats Trans-Brown's 635F52 on modern Trans-Black.
+        # Use the LDraw 10375 preview value so the two are distinguishable.
+        # https://library.ldraw.org/documentation/quick-reference-guides/colour-definition-reference
+        if colour == 1095:
+            rgb = "212121"
         if any(word in name for word in EXCLUDED_COLOUR_WORDS):
             continue
         current = {part for part in palette_parts if usage.get(part, {}).get(colour, (0, 0))[1] >= MIN_LAST_YEAR}
-        if not {"3024", "3023"} <= current or len(current) < 12:
-            continue
+        if not {"3024", "3023"} <= current:
+            raise ValueError(f"Missing basic plates for {name}")
         colours.append({"rebrickable": colour, "name": name, "rgb": rgb,
                         "bricklink": external("color_mappings", "id", colour, "BL"),
                         "ldraw": external("color_mappings", "id", colour, "LD")})
     parts = []
-    for part, kind, length, width, height in PARTS:
+    for part, kind, length, width, height in PARTS + SPECIAL:
         name = database.execute("SELECT name FROM parts WHERE part_num = ?", (part,)).fetchone()[0]
         # One entry per colour: [colour index, element id or 0, number of sets].
         available = []
         for index, colour in enumerate(colours):
             sets, last_year = usage.get(part, {}).get(colour["rebrickable"], (0, 0))
-            if last_year >= MIN_LAST_YEAR:
+            if last_year >= MIN_LAST_YEAR or ((part, kind, length, width, height) in SPECIAL and sets > 0 and last_year >= 2010):
                 available.append([index, elements.get((part, colour["rebrickable"]), 0), sets])
         parts.append({"rebrickable": part, "bricklink": external("part_mappings", "part_num", part, "BL"),
                       "ldraw": LDRAW_NAMES.get(part) or external("part_mappings", "part_num", part, "LD"), "name": name, "kind": kind,
@@ -92,6 +122,9 @@ def main(database_path: str, output_path: str) -> None:
         json.dump({"source": "Rebrickable via rb.db", "timestamp": int(stamp), "colours": colours, "parts": parts},
                   output, separators=(",", ":"))
     print(len(colours), "colours,", len(parts), "parts")
+    for item in parts:
+        if not item["available"] or not item["bricklink"] or not item["ldraw"]:
+            print("Check mappings", item["rebrickable"], item["bricklink"], item["ldraw"], len(item["available"]))
     for colour_index, colour in enumerate(colours):
         print(colour["name"], sum(any(entry[0] == colour_index for entry in part["available"]) for part in parts),
               sum(any(entry[0] == colour_index and entry[2] >= 40 for entry in part["available"]) for part in parts), colour["bricklink"], colour["ldraw"])

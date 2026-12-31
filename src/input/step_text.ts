@@ -108,7 +108,7 @@ export function linear_to_srgb(value: number): number {
   return value <= 0.0031308 ? value * 12.92 : 1.055 * value ** (1 / 2.4) - 0.055;
 }
 
-export function read_step_text(content: Uint8Array): StepText {
+export function read_step_text(content: Uint8Array, make_tags = true): StepText {
   const { entities, last_id } = read_entities(new TextDecoder("latin1").decode(content));
   const colour_of = make_colour_finder(entities);
   /** Colour of each styled face, shell, body or representation. */
@@ -146,7 +146,7 @@ export function read_step_text(content: Uint8Array): StepText {
     return { product: holder?.product ?? "", name: strings(entity.text)[0] ?? "", solid: entity.type !== "SHELL_BASED_SURFACE_MODEL", colour, faces };
   });
   // An assembly can give one copy of a part its own colour. Only the library can read those, so its colours must stay.
-  const can_tag = !has_overrides && context !== undefined && bodies.length > 0 && bodies.length <= tag_levels ** 3;
+  const can_tag = make_tags && !has_overrides && context !== undefined && bodies.length > 0 && bodies.length <= tag_levels ** 3;
   return { bodies: result, tagged: can_tag ? tag_bodies(content, bodies.map(({ id }) => id), last_id, context!) : undefined };
 }
 
@@ -282,8 +282,9 @@ interface StepReader {
 export const colour_key = (rgb: number[]) => rgb.map((value) => Math.round(value * 255)).join(",");
 
 /** Read a STEP file with its bodies, faces, names and appearances. */
-export function import_step(reader: StepReader, content: Uint8Array, settings: Record<string, unknown>): StepScene {
+export function import_step(reader: StepReader, content: Uint8Array, settings: Record<string, unknown>, report?: (stage: string, fraction: number) => void): StepScene {
   const { bodies, tagged } = read_step_text(content);
+  report?.("Reading STEP geometry" + (bodies.length ? ` · ${bodies.length} bodies` : ""), 0.25);
   // Always keep the original OCCT geometry, instance colors and face colors. The optional
   // tagged read only disambiguates bodies that have the same name and face count.
   const result = reader.ReadStepFile(content, settings);
@@ -330,6 +331,7 @@ export function import_step(reader: StepReader, content: Uint8Array, settings: R
     if (!tagged) return undefined;
     if (!ids) {
       try {
+        report?.("Matching repeated bodies and their colors", 0.66);
         const pass = reader.ReadStepFile(tagged, settings);
         ids = pass.success && pass.meshes.length === result.meshes.length ? pass.meshes : [];
       } catch {

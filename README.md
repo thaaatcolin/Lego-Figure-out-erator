@@ -11,7 +11,6 @@ The app runs fully in your browser. Your files stay on your computer.
 
 ## Before you buy parts
 
-- No person has built one of these models yet.
 - The costs are rough estimates, not market prices.
 - The BrickLink, Pick a Brick and Studio files are not tested on those services.
 
